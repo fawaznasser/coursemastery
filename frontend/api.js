@@ -41,7 +41,21 @@ async function publicRequest(path, method = "GET", body) {
     return res.json();
 }
 
+// Uploads an image or GIF straight to S3 using a short-lived link from the
+// API, and returns the file's public URL for use in Markdown: ![](url).
+async function uploadMedia(file) {
+    const target = await request("/uploads", "POST", { contentType: file.type, size: file.size });
+    const res = await fetch(target.uploadUrl, {
+        method: "PUT",
+        headers: { "Content-Type": target.contentType },
+        body: file
+    });
+    if (!res.ok) throw new Error(`Upload failed (${res.status})`);
+    return target.url;
+}
+
 export const API = {
+    uploadMedia,
     getGuestQuestions: () => publicRequest("/guest/questions"),
     submitFeedback: (feedback) => publicRequest("/feedback", "POST", feedback),
     getFeedback: () => request("/feedback"),

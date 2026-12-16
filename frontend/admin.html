@@ -82,7 +82,32 @@
                 width: 100%;
             }
         }
+
+        /* Lessons, questions and explanations written in Markdown + LaTeX */
+        .rich-text { white-space: normal; overflow-wrap: anywhere; }
+        .rich-text > * + * { margin-top: 0.6em; }
+        .rich-text h1 { font-size: 1.5rem; font-weight: 800; color: #0f172a; margin-top: 1.1em; }
+        .rich-text h2 { font-size: 1.25rem; font-weight: 800; color: #0f172a; margin-top: 1.1em; }
+        .rich-text h3 { font-size: 1.075rem; font-weight: 800; color: #1e293b; margin-top: 1em; }
+        .rich-text h4 { font-weight: 800; color: #334155; }
+        .rich-text ul { list-style: disc; padding-left: 1.4em; }
+        .rich-text ol { list-style: decimal; padding-left: 1.4em; }
+        .rich-text li + li { margin-top: 0.25em; }
+        .rich-text a { color: #1d4ed8; text-decoration: underline; }
+        .rich-text code { font-family: "IBM Plex Mono", monospace; font-size: 0.9em; background: #f1f5f9; padding: 0.05em 0.3em; border-radius: 0.25rem; }
+        .rich-text pre { background: #0f172a; color: #e2e8f0; padding: 0.75rem; border-radius: 0.5rem; overflow-x: auto; }
+        .rich-text pre code { background: none; padding: 0; color: inherit; }
+        .rich-text blockquote { border-left: 4px solid #67e8f9; background: #ecfeff; padding: 0.5rem 0.75rem; border-radius: 0.25rem; }
+        .rich-text table { border-collapse: collapse; display: block; overflow-x: auto; max-width: 100%; }
+        .rich-text th, .rich-text td { border: 1px solid #cbd5e1; padding: 0.3rem 0.6rem; text-align: left; }
+        .rich-text th { background: #f1f5f9; font-weight: 800; }
+        .rich-text img { max-width: 100%; height: auto; border-radius: 0.5rem; margin: 0.4rem 0; }
+        .rich-text .katex-display { overflow-x: auto; overflow-y: hidden; padding: 0.2rem 0; }
+        .rich-text hr { border-color: #e2e8f0; }
+        .rich-inline .katex { font-size: 1.05em; }
+        .lesson-body { font-size: 0.95rem; line-height: 1.7; color: #334155; }
     </style>
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css" />
 </head>
 
 <body class="min-h-screen font-sans text-ink">
@@ -321,12 +346,21 @@
         function createEmptyFlipDraft() {
             return { front: "", back: "" };
         }
+        // Full course (with questions and lessons) for the editor; the course
+        // list itself only loads names and counts.
+        async function loadCourseForEditing(course) {
+            const hasContent = Array.isArray(course.chapters) && course.chapters.every(ch => Array.isArray(ch.mcqs));
+            if (hasContent && !course.summary) return course;
+            const chapters = await API.getCourseChapters(course.id);
+            return { ...course, chapters, summary: false };
+        }
+
         async function refreshEditingCourse(courseId) {
-            const courses = await API.getCourses();
+            const courses = await API.getCourseSummaries();
             renderCourses(courses);
             const course = courses.find(x => String(x.id) === String(courseId));
             if (course) {
-                setEditMode(course);
+                setEditMode(await loadCourseForEditing(course));
             } else {
                 resetForm();
             }
@@ -339,6 +373,7 @@
                 id: crypto.randomUUID(),
                 name: name.trim(),
                 reference: "",
+                lesson: "",
                 mcqs: [],
                 flips: [],
                 ui: { showMcqEditor: false, showFlipEditor: false, editingMcqIndex: null, mcqDraft: createEmptyMcqDraft(), flipDraft: createEmptyFlipDraft() }
@@ -377,8 +412,8 @@
             const ch = Array.isArray(course.chapters) ? course.chapters : [];
             return {
                 chapters: ch.length,
-                mcq: ch.reduce((n, c) => n + (Array.isArray(c.mcqs) ? c.mcqs.length : 0), 0),
-                flip: ch.reduce((n, c) => n + (Array.isArray(c.flips) ? c.flips.length : 0), 0)
+                mcq: ch.reduce((n, c) => n + (Array.isArray(c.mcqs) ? c.mcqs.length : (Number(c.mcqCount) || 0)), 0),
+                flip: ch.reduce((n, c) => n + (Array.isArray(c.flips) ? c.flips.length : (Number(c.flipCount) || 0)), 0)
             };
         }
 
@@ -397,6 +432,97 @@
             if (!Number.isInteger(ch.ui.editingMcqIndex)) ch.ui.editingMcqIndex = null;
         }
 
+        // ---- Lessons, previews and image uploads ----
+        let richModule = null;
+        async function ensureRichText() {
+            if (richModule) return;
+            richModule = await import("./vendor/rich-text.js?v=RICH2");
+        }
+
+        function updateLessonPreview(chapterId) {
+            const ch = chapters.find(x => x.id === chapterId);
+            const el = [...chaptersBox.querySelectorAll("[data-lesson-preview]")]
+                .find(node => node.getAttribute("data-lesson-preview") === chapterId);
+            if (!ch || !el) return;
+            el.innerHTML = richModule
+                ? `<div class="rich-text">${richModule.renderRich(ch.lesson || "*Nothing to preview yet.*")}</div>`
+                : "Loading preview...";
+        }
+
+        const previewTimers = new Map();
+        function scheduleLessonPreview(chapterId) {
+            clearTimeout(previewTimers.get(chapterId));
+            previewTimers.set(chapterId, setTimeout(() => updateLessonPreview(chapterId), 250));
+        }
+
+        // Remembers the last text box used in each chapter so an uploaded image
+        // lands where the cursor was.
+        const MEDIA_FIELD_ATTRS = ["data-ch-lesson", "data-mcq-question", "data-mcq-explanation", "data-mcq-option", "data-ch-reference", "data-flip-front", "data-flip-back"];
+        const lastMediaField = new Map();
+        chaptersBox.addEventListener("focusin", event => {
+            const el = event.target;
+            const attr = MEDIA_FIELD_ATTRS.find(name => el?.hasAttribute?.(name));
+            if (!attr) return;
+            const chapterId = String(el.getAttribute(attr)).split(":")[0];
+            lastMediaField.set(chapterId, el);
+        });
+
+        function insertAtCursor(el, text) {
+            const start = Number.isInteger(el.selectionStart) ? el.selectionStart : el.value.length;
+            const end = Number.isInteger(el.selectionEnd) ? el.selectionEnd : start;
+            const before = el.value.slice(0, start);
+            const after = el.value.slice(end);
+            const pad = el.tagName === "TEXTAREA" && before && !before.endsWith("\n") ? "\n" : "";
+            el.value = `${before}${pad}${text}${after}`;
+            const caret = before.length + pad.length + text.length;
+            el.setSelectionRange?.(caret, caret);
+            el.dispatchEvent(new Event("input", { bubbles: true }));
+            el.focus();
+        }
+
+        function pickAndUploadMedia(chapterId, button) {
+            const picker = document.createElement("input");
+            picker.type = "file";
+            picker.accept = "image/png,image/jpeg,image/gif,image/webp";
+            picker.onchange = async () => {
+                const file = picker.files?.[0];
+                if (!file) return;
+                const label = button.textContent;
+                button.disabled = true;
+                button.textContent = "Uploading...";
+                status.textContent = `Uploading ${file.name}...`;
+                try {
+                    const url = await API.uploadMedia(file);
+                    const alt = file.name.replace(/\.[^.]+$/, "").replace(/[\[\]]/g, "");
+                    const markdown = `![${alt}](${url})`;
+                    const ch = chapters.find(x => x.id === chapterId);
+                    let target = lastMediaField.get(chapterId);
+                    if (!target || !target.isConnected) {
+                        if (ch) ch.ui.showLesson = true;
+                        renderChapters();
+                        target = [...chaptersBox.querySelectorAll("[data-ch-lesson]")]
+                            .find(node => node.getAttribute("data-ch-lesson") === chapterId);
+                    }
+                    if (target) insertAtCursor(target, markdown);
+                    status.textContent = `Uploaded ${file.name}. Remember to save.`;
+                } catch (err) {
+                    console.error("UPLOAD ERROR:", err);
+                    status.textContent = `Upload failed: ${String(err?.message || err)}`;
+                } finally {
+                    button.disabled = false;
+                    button.textContent = label;
+                }
+            };
+            picker.click();
+        }
+
+        function readLessonInput(ch) {
+            const area = [...chaptersBox.querySelectorAll("[data-ch-lesson]")]
+                .find(node => node.getAttribute("data-ch-lesson") === ch.id);
+            if (area) ch.lesson = area.value;
+            return ch.lesson || "";
+        }
+
         function renderChapters() {
             chapters.forEach(ensureChapterUi);
             chaptersBox.innerHTML = chapters.map(ch => `
@@ -406,17 +532,27 @@
                         <div class="rounded bg-blue-50 px-2 py-0.5 text-xs font-bold text-blue-700">MCQ: ${ch.mcqs.length} | Flip: ${ch.flips.length}</div>
                     </div>
                     <textarea data-ch-reference="${esc(ch.id)}" class="field mb-2 w-full rounded border border-slate-200 px-2 py-2 text-xs text-slate-700" rows="3" placeholder="Chapter reference notes for students">${esc(ch.reference || "")}</textarea>
+                    <details class="mb-2 rounded-lg border border-emerald-200 bg-emerald-50/60 p-2" data-lesson-box="${esc(ch.id)}" ${ch.ui.showLesson ? "open" : ""}>
+                        <summary class="cursor-pointer text-xs font-extrabold text-emerald-900">Lesson ${(ch.lesson || "").trim() ? `(${Math.ceil(new Blob([ch.lesson]).size / 1024)} KB)` : "(empty)"}: Markdown, $LaTeX$, images and GIFs</summary>
+                        <textarea data-ch-lesson="${esc(ch.id)}" class="field mt-2 w-full rounded border border-slate-200 px-2 py-2 font-mono text-xs text-slate-800" rows="16" placeholder="# Big idea&#10;Explain every idea here. Inline math: $\\bar{x} = \\frac{1}{n}\\sum x_i$&#10;Display math: $$z = \\frac{x-\\mu}{\\sigma}$$&#10;Images or GIFs: ![normal curve](https://...)">${esc(ch.lesson || "")}</textarea>
+                        <div class="mt-2 flex flex-wrap gap-2">
+                            <button type="button" data-preview-lesson="${esc(ch.id)}" class="rounded border border-emerald-700 bg-emerald-600 px-2 py-1 text-xs font-bold text-white hover:bg-emerald-700">${ch.ui.previewLesson ? "Hide Preview" : "Preview"}</button>
+                            <span class="self-center text-[11px] font-medium text-slate-600">Save with "Save Chapter". Images upload with the button below and go where your cursor is.</span>
+                        </div>
+                        ${ch.ui.previewLesson ? `<div class="lesson-body mt-2 rounded border border-emerald-200 bg-white p-3" data-lesson-preview="${esc(ch.id)}"></div>` : ""}
+                    </details>
                     <div class="chapter-card-actions mb-2 flex flex-wrap gap-2">
                         <button type="button" class="rounded border border-cyan-700 bg-cyan-600 px-2 py-1 text-xs font-bold text-white hover:bg-cyan-700" data-save-ch="${esc(ch.id)}">Save Chapter</button>
                         <button type="button" class="rounded border border-blue-700 bg-blue-600 px-2 py-1 text-xs font-bold text-white hover:bg-blue-700" data-toggle-mcq="${esc(ch.id)}">${ch.ui.showMcqEditor ? "Close MCQ" : "Add MCQ"}</button>
                         <button type="button" class="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50" data-toggle-flip="${esc(ch.id)}">${ch.ui.showFlipEditor ? "Close Flip" : "Add Flip Card"}</button>
+                        <button type="button" class="rounded border border-emerald-700 bg-white px-2 py-1 text-xs font-bold text-emerald-800 hover:bg-emerald-50" data-upload-media="${esc(ch.id)}">Upload Image/GIF</button>
                         <button type="button" class="rounded border border-rose-700 bg-rose-600 px-2 py-1 text-xs font-bold text-white hover:bg-rose-700" data-del-ch="${esc(ch.id)}">Delete Chapter</button>
                     </div>
                     ${ch.ui.showMcqEditor ? `
                         <div class="mb-2 rounded-lg border border-blue-100 bg-blue-50 p-3">
                             <div class="mb-2 text-xs font-extrabold text-blue-900">${ch.ui.editingMcqIndex === null ? "New MCQ" : `Edit MCQ ${ch.ui.editingMcqIndex + 1}`}</div>
                             <div class="space-y-2">
-                                <input data-mcq-question="${esc(ch.id)}" class="field w-full rounded border border-slate-200 px-2 py-1.5 text-xs" placeholder="Question" value="${esc(ch.ui.mcqDraft.question)}" />
+                                <textarea data-mcq-question="${esc(ch.id)}" class="field w-full rounded border border-slate-200 px-2 py-1.5 text-xs" rows="2" placeholder="Question (Markdown, $LaTeX$ and images allowed)">${esc(ch.ui.mcqDraft.question)}</textarea>
                                 <div class="grid gap-2 sm:grid-cols-2">
                                     ${ch.ui.mcqDraft.options.map((opt, i) => `
                                         <input data-mcq-option="${esc(ch.id)}:${i}" class="field rounded border border-slate-200 px-2 py-1.5 text-xs" placeholder="Option ${i + 1}" value="${esc(opt)}" />
@@ -473,6 +609,36 @@
                 </div>
             `).join("");
 
+            chaptersBox.querySelectorAll("[data-ch-lesson]").forEach(area => {
+                area.oninput = () => {
+                    const ch = chapters.find(x => x.id === area.getAttribute("data-ch-lesson"));
+                    if (!ch) return;
+                    ch.lesson = area.value;
+                    if (ch.ui.previewLesson) scheduleLessonPreview(ch.id);
+                };
+            });
+            chaptersBox.querySelectorAll("[data-lesson-box]").forEach(box => {
+                box.ontoggle = () => {
+                    const ch = chapters.find(x => x.id === box.getAttribute("data-lesson-box"));
+                    if (ch) ch.ui.showLesson = box.open;
+                };
+            });
+            chaptersBox.querySelectorAll("[data-preview-lesson]").forEach(btn => {
+                btn.onclick = async () => {
+                    const ch = chapters.find(x => x.id === btn.getAttribute("data-preview-lesson"));
+                    if (!ch) return;
+                    await ensureRichText();
+                    ch.ui.previewLesson = !ch.ui.previewLesson;
+                    ch.ui.showLesson = true;
+                    renderChapters();
+                };
+            });
+            chaptersBox.querySelectorAll("[data-lesson-preview]").forEach(el => {
+                updateLessonPreview(el.getAttribute("data-lesson-preview"));
+            });
+            chaptersBox.querySelectorAll("[data-upload-media]").forEach(btn => {
+                btn.onclick = () => pickAndUploadMedia(btn.getAttribute("data-upload-media"), btn);
+            });
             chaptersBox.querySelectorAll("[data-toggle-mcq]").forEach(btn => {
                 btn.onclick = () => {
                     const id = btn.getAttribute("data-toggle-mcq");
@@ -547,6 +713,7 @@
                                 id: ch.id,
                                 name: ch.name,
                                 reference: ch.reference,
+                                lesson: readLessonInput(ch),
                                 mcqs: ch.mcqs,
                                 flips: ch.flips
                             });
@@ -690,6 +857,7 @@
                                 id: ch.id,
                                 name: ch.name,
                                 reference: ch.reference,
+                                lesson: readLessonInput(ch),
                                 mcqs: ch.mcqs,
                                 flips: ch.flips
                             });
@@ -806,6 +974,7 @@
                 id: ch.id || crypto.randomUUID(),
                 name: ch.name || "Untitled Chapter",
                 reference: ch.reference || "",
+                lesson: typeof ch.lesson === "string" ? ch.lesson : "",
                 mcqs: Array.isArray(ch.mcqs)
                     ? ch.mcqs.map(m => ({
                         question: m.question || "",
@@ -859,10 +1028,18 @@
                 };
             });
             adminBox.querySelectorAll("[data-edit-id]").forEach(btn => {
-                btn.onclick = () => {
+                btn.onclick = async () => {
                     const id = btn.getAttribute("data-edit-id");
                     const course = courses.find(x => x.id === id);
-                    if (course) setEditMode(course);
+                    if (!course) return;
+                    status.textContent = `Loading ${course.name || id}...`;
+                    try {
+                        setEditMode(await loadCourseForEditing(course));
+                        status.textContent = `Editing ${course.name || id}.`;
+                    } catch (err) {
+                        console.error("LOAD COURSE ERROR:", err);
+                        status.textContent = "Failed to load course.";
+                    }
                 };
             });
             adminBox.querySelectorAll("[data-delete-id]").forEach(btn => {
@@ -888,7 +1065,7 @@
 
         async function loadCourses() {
             status.textContent = "Loading courses...";
-            const courses = await API.getCourses();
+            const courses = await API.getCourseSummaries();
             renderCourses(courses);
         }
 

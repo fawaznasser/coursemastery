@@ -96,7 +96,32 @@
                 min-width: 0;
             }
         }
+
+        /* Lessons, questions and explanations written in Markdown + LaTeX */
+        .rich-text { white-space: normal; overflow-wrap: anywhere; }
+        .rich-text > * + * { margin-top: 0.6em; }
+        .rich-text h1 { font-size: 1.5rem; font-weight: 800; color: #0f172a; margin-top: 1.1em; }
+        .rich-text h2 { font-size: 1.25rem; font-weight: 800; color: #0f172a; margin-top: 1.1em; }
+        .rich-text h3 { font-size: 1.075rem; font-weight: 800; color: #1e293b; margin-top: 1em; }
+        .rich-text h4 { font-weight: 800; color: #334155; }
+        .rich-text ul { list-style: disc; padding-left: 1.4em; }
+        .rich-text ol { list-style: decimal; padding-left: 1.4em; }
+        .rich-text li + li { margin-top: 0.25em; }
+        .rich-text a { color: #1d4ed8; text-decoration: underline; }
+        .rich-text code { font-family: "IBM Plex Mono", monospace; font-size: 0.9em; background: #f1f5f9; padding: 0.05em 0.3em; border-radius: 0.25rem; }
+        .rich-text pre { background: #0f172a; color: #e2e8f0; padding: 0.75rem; border-radius: 0.5rem; overflow-x: auto; }
+        .rich-text pre code { background: none; padding: 0; color: inherit; }
+        .rich-text blockquote { border-left: 4px solid #67e8f9; background: #ecfeff; padding: 0.5rem 0.75rem; border-radius: 0.25rem; }
+        .rich-text table { border-collapse: collapse; display: block; overflow-x: auto; max-width: 100%; }
+        .rich-text th, .rich-text td { border: 1px solid #cbd5e1; padding: 0.3rem 0.6rem; text-align: left; }
+        .rich-text th { background: #f1f5f9; font-weight: 800; }
+        .rich-text img { max-width: 100%; height: auto; border-radius: 0.5rem; margin: 0.4rem 0; }
+        .rich-text .katex-display { overflow-x: auto; overflow-y: hidden; padding: 0.2rem 0; }
+        .rich-text hr { border-color: #e2e8f0; }
+        .rich-inline .katex { font-size: 1.05em; }
+        .lesson-body { font-size: 0.95rem; line-height: 1.7; color: #334155; }
     </style>
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css" />
 </head>
 
 <body class="min-h-screen font-sans text-ink">
@@ -287,6 +312,42 @@
         let selectedChapterId = null;
         let progressRecord = null;
         let studyView = "assessment";
+
+        // Markdown + LaTeX + image renderer, loaded only when a course opens.
+        let richModule = null;
+        async function ensureRichText() {
+            if (richModule) return;
+            try {
+                richModule = await import("./vendor/rich-text.js?v=RICH2");
+            } catch (err) {
+                console.error("RICH TEXT LOAD ERROR:", err);
+            }
+        }
+
+        // Block text (questions, explanations, notes, lessons).
+        function richBlock(text, extraClass = "") {
+            const value = String(text ?? "");
+            if (richModule && richModule.hasRichSyntax(value)) {
+                return `<div class="rich-text ${extraClass}">${richModule.renderRich(value)}</div>`;
+            }
+            return `<div class="whitespace-pre-wrap ${extraClass}">${esc(value)}</div>`;
+        }
+
+        // Inline text (answer options).
+        function richInline(text) {
+            const value = String(text ?? "");
+            if (richModule && richModule.hasRichSyntax(value)) {
+                return `<span class="rich-text rich-inline">${richModule.renderRich(value, { inline: true })}</span>`;
+            }
+            return esc(value);
+        }
+
+        // Plain-text preview for short lists (no images or formatting).
+        function plainPreview(text) {
+            return String(text ?? "")
+                .replace(/!\[[^\]]*\]\([^)]*\)/g, "[image]")
+                .replace(/\$\$?([^$]+)\$\$?/g, "$1");
+        }
         let flipCardIndex = 0;
         let flipCardRevealed = false;
         let answerFeedback = null;
@@ -986,13 +1047,20 @@
                     await answerQuestion(option);
                 };
             });
+            selectedBox.querySelectorAll("[data-lesson-chapter]").forEach(btn => {
+                btn.onclick = async () => {
+                    await selectStudyChapter(btn.getAttribute("data-lesson-chapter") || null);
+                    window.scrollTo({ top: selectedBox.offsetTop, behavior: "smooth" });
+                };
+            });
             const nextQuestionBtn = selectedBox.querySelector("[data-next-question]");
             if (nextQuestionBtn) nextQuestionBtn.onclick = advanceQuestion;
             const restartBtn = selectedBox.querySelector("[data-restart]");
             if (restartBtn) restartBtn.onclick = async () => { await restartAssessment(); };
             selectedBox.querySelectorAll("[data-view]").forEach((btn) => {
                 btn.onclick = () => {
-                    studyView = btn.getAttribute("data-view") === "memory" ? "memory" : "assessment";
+                    const view = btn.getAttribute("data-view");
+                    studyView = view === "memory" || view === "lesson" ? view : "assessment";
                     flipCardRevealed = false;
                     renderSelected();
                 };
@@ -1031,6 +1099,43 @@
                 courseSearchQuery = String(event.target?.value || "");
                 renderCourses();
             });
+        }
+
+        function renderLessonView() {
+            const chapters = Array.isArray(selectedCourse?.chapters) ? selectedCourse.chapters : [];
+            if (!selectedChapterId) {
+                const withLessons = chapters
+                    .map((chapter, index) => ({ chapter, id: chapterId(chapter, index), index }))
+                    .filter(({ chapter }) => typeof chapter?.lesson === "string" && chapter.lesson.trim());
+                return `
+                    <section class="rounded-xl border border-emerald-200 bg-gradient-to-b from-emerald-50 to-white p-4 shadow-card">
+                        <div class="text-[11px] font-extrabold uppercase tracking-[0.18em] text-emerald-700">Learning Zone</div>
+                        <h3 class="mb-3 text-lg font-extrabold text-slate-950">Chapter Lessons</h3>
+                        ${withLessons.length ? `
+                            <p class="mb-3 text-sm font-medium text-slate-600">Pick a chapter to read its full lesson: every idea, formula and type of question, explained step by step.</p>
+                            <div class="grid gap-2 sm:grid-cols-2">
+                                ${withLessons.map(({ chapter, id, index }) => `
+                                    <button type="button" data-lesson-chapter="${esc(id)}" class="rounded-lg border border-emerald-200 bg-white px-3 py-2 text-left text-sm font-bold text-slate-900 shadow-sm hover:border-emerald-400 hover:bg-emerald-50">
+                                        ${esc(chapter?.name || `Chapter ${index + 1}`)}
+                                    </button>
+                                `).join("")}
+                            </div>
+                        ` : `<div class="rounded-lg border border-dashed border-emerald-300 bg-white/80 p-4 text-sm font-medium text-slate-600">No lessons have been added to this course yet.</div>`}
+                    </section>
+                `;
+            }
+            const index = chapters.findIndex((chapter, i) => chapterId(chapter, i) === selectedChapterId);
+            const chapter = chapters[index];
+            const lesson = typeof chapter?.lesson === "string" ? chapter.lesson : "";
+            return `
+                <section class="rounded-xl border border-emerald-200 bg-white p-4 shadow-card md:p-6">
+                    <div class="text-[11px] font-extrabold uppercase tracking-[0.18em] text-emerald-700">Lesson</div>
+                    <h3 class="mb-4 text-xl font-extrabold text-slate-950">${esc(chapter?.name || "Chapter")}</h3>
+                    ${lesson.trim()
+                        ? richBlock(lesson, "lesson-body")
+                        : `<div class="rounded-lg border border-dashed border-emerald-300 bg-emerald-50/60 p-4 text-sm font-medium text-slate-600">No lesson has been added to this chapter yet.</div>`}
+                </section>
+            `;
         }
 
         function renderSelected() {
@@ -1073,6 +1178,7 @@
                             <span class="rounded bg-cyan-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-cyan-800">ID ${esc(selectedCourse.id || "n/a")}</span>
                         </div>
                         <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
+                            <button type="button" data-view="lesson" class="rounded-full border px-3 py-1 text-[11px] font-extrabold uppercase tracking-[0.16em] ${studyView === "lesson" ? "border-emerald-600 bg-emerald-600 text-white" : "border-emerald-200 bg-white text-emerald-800"}">Lesson</button>
                             <button type="button" data-view="assessment" class="rounded-full border px-3 py-1 text-[11px] font-extrabold uppercase tracking-[0.16em] ${studyView === "assessment" ? "border-cyan-600 bg-cyan-600 text-white" : "border-cyan-200 bg-white text-cyan-800"}">Questions</button>
                             ${guestMode ? "" : `<button type="button" data-view="memory" class="rounded-full border px-3 py-1 text-[11px] font-extrabold uppercase tracking-[0.16em] ${studyView === "memory" ? "border-violet-600 bg-violet-600 text-white" : "border-violet-200 bg-white text-violet-800"}">Flip Cards</button>`}
                         </div>
@@ -1091,7 +1197,7 @@
                                 </select>
                             </div>
                             <div class="text-xs font-semibold text-cyan-900 sm:max-w-xs">
-                                Questions, reference notes, and flip cards are limited to <span class="font-extrabold">${esc(selectedChapterName(selectedCourse))}</span>.
+                                Lessons, questions, reference notes, and flip cards are limited to <span class="font-extrabold">${esc(selectedChapterName(selectedCourse))}</span>.
                             </div>
                         </div>
                     </section>
@@ -1115,14 +1221,14 @@
                                 ${references.map((chapter) => `
                                     <div class="rounded-lg border border-slate-200 bg-slate-50 p-3">
                                         <div class="mb-2 text-sm font-extrabold text-slate-950">${esc(chapter.name)}</div>
-                                        <div class="text-sm font-medium leading-relaxed text-slate-700 whitespace-pre-wrap">${esc(chapter.reference)}</div>
+                                        <div class="text-sm font-medium leading-relaxed text-slate-700">${richBlock(chapter.reference)}</div>
                                     </div>
                                 `).join("")}
                             </div>
                         </section>
                     ` : ""}
 
-                    ${studyView === "assessment" ? `
+                    ${studyView === "lesson" ? renderLessonView() : studyView === "assessment" ? `
                         <div class="mb-5 rounded-lg border border-blue-100 bg-blue-50 p-3">
                             <div class="mb-2 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                                 <span class="text-sm font-extrabold text-blue-950">Assessment Progress</span>
@@ -1156,7 +1262,7 @@
                                         <span class="text-xs font-bold text-blue-700">${esc(q.chapterName)}</span>
                                         <span class="ml-auto rounded bg-white px-2 py-0.5 text-[11px] font-mono font-bold text-cyan-800 shadow-sm">Adaptive: ${currentLevelName()}</span>
                                     </div>
-                                    <h3 class="mb-3 text-lg font-extrabold text-slate-950">${esc(q.question)}</h3>
+                                    <div class="mb-3 text-lg font-extrabold text-slate-950">${richBlock(q.question)}</div>
                                     <div class="grid gap-2">
                                         ${answerFeedback ? q.options.map((opt, i) => {
                                             const isCorrectAnswer = i === answerFeedback.correctIndex;
@@ -1168,14 +1274,14 @@
                                                     : "border-slate-200 border-l-slate-300 bg-slate-50 text-slate-600";
                                             return `
                                                 <div class="rounded-lg border border-l-4 p-2.5 text-left text-sm font-bold ${answerClass}">
-                                                    ${esc(opt)}
+                                                    ${richInline(opt)}
                                                     ${isCorrectAnswer ? `<span class="float-right text-[10px] font-extrabold uppercase tracking-wide">Correct</span>` : ""}
                                                     ${isWrongSelection ? `<span class="float-right text-[10px] font-extrabold uppercase tracking-wide">Your answer</span>` : ""}
                                                 </div>
                                             `;
                                         }).join("") : q.options.map((opt, i) => `
                                                 <button type="button" data-answer="${i}" class="answer-option rounded-lg border border-cyan-300 border-l-4 border-l-cyan-500 bg-white p-2.5 text-left text-sm font-bold text-slate-800 hover:border-blue-500 hover:border-l-blue-600 hover:bg-cyan-50">
-                                                    ${esc(opt)}
+                                                    ${richInline(opt)}
                                                 </button>
                                             `).join("")}
                                     </div>
@@ -1184,10 +1290,10 @@
                                             <div class="text-sm font-extrabold ${answerFeedback.correct ? "text-emerald-900" : "text-rose-900"}">
                                                 ${answerFeedback.correct ? "Correct answer" : "Incorrect answer"}
                                             </div>
-                                            <div class="mt-2 text-sm font-bold text-slate-900">Correct answer: ${esc(q.options[answerFeedback.correctIndex] || "Not available")}</div>
+                                            <div class="mt-2 text-sm font-bold text-slate-900">Correct answer: ${richInline(q.options[answerFeedback.correctIndex] || "Not available")}</div>
                                             <div class="mt-3 rounded-lg border border-white/80 bg-white/80 p-3">
                                                 <div class="text-[11px] font-extrabold uppercase tracking-[0.16em] text-cyan-700">Explanation</div>
-                                                <div class="mt-1 text-sm font-medium leading-relaxed text-slate-700 whitespace-pre-wrap">${esc(q.explanation || "No explanation has been added for this question yet.")}</div>
+                                                <div class="mt-1 text-sm font-medium leading-relaxed text-slate-700">${richBlock(q.explanation || "No explanation has been added for this question yet.")}</div>
                                             </div>
                                             <button type="button" data-next-question="1" class="mt-3 rounded-lg border border-blue-700 bg-blue-600 px-3 py-2 text-xs font-bold text-white shadow-sm hover:bg-blue-700">
                                                 ${adaptive.remaining.length ? "Next Question" : "View Results"}
@@ -1211,7 +1317,7 @@
                                     <div class="space-y-2">
                                         ${recent.map(r => `
                                             <div class="rounded border px-2 py-1 text-xs font-bold ${r.correct ? "border-emerald-300 bg-emerald-100 text-emerald-900" : "border-rose-300 bg-rose-100 text-rose-900"}">
-                                                [${r.level}] ${esc(r.question)} | ${r.correct ? "Correct" : "Incorrect"}
+                                                [${r.level}] ${esc(plainPreview(r.question))} | ${r.correct ? "Correct" : "Incorrect"}
                                             </div>
                                         `).join("")}
                                     </div>
@@ -1242,7 +1348,7 @@
                                         <span class="rounded-full border ${flipCardRevealed ? "border-slate-200 text-slate-600" : "border-violet-200 text-violet-700"} bg-white px-3 py-1 text-[11px] font-bold">${flipCardRevealed ? "Click to hide answer" : "Click to reveal answer"}</span>
                                     </div>
                                     <div class="rounded-xl ${flipCardRevealed ? "border border-slate-200 bg-slate-50" : "border border-violet-100 bg-violet-50"} p-6 text-center">
-                                        <div class="text-lg ${flipCardRevealed ? "font-medium text-slate-700" : "font-bold text-slate-900"} whitespace-pre-wrap">${esc(flipCardRevealed ? activeFlipCard.back : activeFlipCard.front)}</div>
+                                        <div class="text-lg ${flipCardRevealed ? "font-medium text-slate-700" : "font-bold text-slate-900"} ">${richBlock(flipCardRevealed ? activeFlipCard.back : activeFlipCard.front)}</div>
                                     </div>
                                 </button>
                             ` : `<div class="rounded-lg border border-dashed border-violet-300 bg-white/80 p-4 text-xs font-medium text-slate-600">No flip cards available for this course yet.</div>`}
@@ -1266,6 +1372,7 @@
                 selectedChapterId = normalizeSelectedChapter(selectedCourse, requestedChapterId);
                 progressRecord = null;
                 resetAdaptiveForCourse(selectedCourse);
+                await ensureRichText();
                 renderCourses();
                 renderSelected();
                 statusEl.textContent = `Guest mode ready: ${adaptive.bank.length} questions.`;
@@ -1286,8 +1393,9 @@
 
                 if (selectedCourse) {
                     statusEl.textContent = "Loading course questions...";
-                    const [fullCourse, progress] = await Promise.all([
+                    const [fullCourse, , progress] = await Promise.all([
                         loadFullCourse(selectedCourse),
+                        ensureRichText(),
                         API.getProgress(selectedCourse.id).catch(err => {
                             console.error("PROGRESS LOAD ERROR:", err);
                             return null;

@@ -103,8 +103,37 @@ test("buildContentIndex and hydrateCourse rebuild chapters in order", () => {
     assert.deepEqual(hydrateCourse(items[0], items), course);
     const summary = summarizeCourse(course);
     assert.deepEqual(summary.chapters, [
-        { id: "a", name: "A", mcqCount: 2, flipCount: 0 },
-        { id: "b", name: "B", mcqCount: 0, flipCount: 1 }
+        { id: "a", name: "A", mcqCount: 2, flipCount: 0, hasLesson: false },
+        { id: "b", name: "B", mcqCount: 0, flipCount: 1, hasLesson: false }
     ]);
     assert.equal(summary.summary, true);
+});
+
+test("lessons validate, normalize and stay out of summaries", () => {
+    const { validateLesson, normalizeChapter, summarizeCourse, validateChapter } = require("../courses.js")._test;
+    assert.equal(validateLesson(undefined), null);
+    assert.equal(validateLesson("# Title\n$x^2$"), null);
+    assert.match(validateLesson(5), /must be text/);
+    assert.match(validateLesson("x".repeat(360_000)), /too long/);
+    assert.match(validateChapter({ name: "A", lesson: 3 }), /must be text/);
+    assert.equal(normalizeChapter({ id: "a", name: "A" }).lesson, undefined);
+    assert.equal(normalizeChapter({ id: "a", name: "A", lesson: "Hi  \n\n" }).lesson, "Hi");
+    const summary = summarizeCourse({ id: "c", chapters: [{ id: "a", name: "A", lesson: "Long text", mcqs: [], flips: [] }, { id: "b", name: "B", lesson: "", mcqs: [], flips: [] }] });
+    assert.equal(summary.chapters[0].lesson, undefined);
+    assert.equal(summary.chapters[0].hasLesson, true);
+    assert.equal(summary.chapters[1].hasLesson, false);
+});
+
+test("upload requests are limited to small image types and get presigned URLs", async () => {
+    const { validateUploadRequest, createUploadUrl } = require("../media.js");
+    assert.equal(validateUploadRequest({ contentType: "image/gif", size: 1000 }), null);
+    assert.match(validateUploadRequest({ contentType: "image/svg+xml", size: 1000 }), /Only PNG/);
+    assert.match(validateUploadRequest({ contentType: "image/png", size: 99 * 1024 * 1024 }), /or smaller/);
+    const out = await createUploadUrl({ contentType: "image/gif", size: 1000 }, {
+        bucket: "b", region: "eu-central-1", credentials: { accessKeyId: "AKIDEXAMPLE", secretAccessKey: "secret" }
+    });
+    assert.match(out.url, /^https:\/\/b\.s3\.eu-central-1\.amazonaws\.com\/media\/\d{4}-\d{2}\/[0-9a-f-]+\.gif$/);
+    assert.ok(out.uploadUrl.startsWith(out.url + "?"));
+    assert.match(out.uploadUrl, /X-Amz-Signature=/);
+    assert.match(out.uploadUrl, /X-Amz-SignedHeaders=content-type%3Bhost|X-Amz-SignedHeaders=content-type;host/);
 });

@@ -15,6 +15,7 @@ const { randomUUID } = require("node:crypto");
 
 const { user, admin } = require("./auth");
 const { handOffIfTooLarge } = require("./largeResponse");
+const { createUploadUrl, validateUploadRequest } = require("./media");
 
 const ddbClient = new DynamoDBClient({});
 const db = DynamoDBDocumentClient.from(ddbClient);
@@ -52,6 +53,23 @@ function validateFlip(flip) {
     return null;
 }
 
+// Chapter lessons are Markdown with $...$ / $$...$$ LaTeX and image links.
+// They share one DynamoDB item (400 KB max) with the chapter name and notes.
+const MAX_LESSON_BYTES = 350_000;
+
+function validateLesson(lesson) {
+    if (lesson === undefined || lesson === null) return null;
+    if (typeof lesson !== "string") return "Chapter lesson must be text";
+    if (Buffer.byteLength(lesson, "utf8") > MAX_LESSON_BYTES) {
+        return `Chapter lesson is too long (max ${Math.round(MAX_LESSON_BYTES / 1000)} KB). Split it or shorten it.`;
+    }
+    return null;
+}
+
+function normalizeLesson(lesson) {
+    return typeof lesson === "string" ? lesson.replace(/\s+$/, "") : undefined;
+}
+
 function validateCourse(body) {
     if (!body || typeof body !== "object") return "Missing body";
     if (typeof body.id !== "string" || !body.id.trim()) return "Invalid id";
@@ -64,6 +82,8 @@ function validateCourse(body) {
         if (!chapter || typeof chapter !== "object") return "Invalid chapter";
         if (typeof chapter.name !== "string" || !chapter.name.trim()) return "Chapter name is required";
         if (chapter.reference !== undefined && typeof chapter.reference !== "string") return "Chapter reference must be text";
+        const lessonError = validateLesson(chapter.lesson);
+        if (lessonError) return lessonError;
 
         if (chapter.mcqs !== undefined) {
             if (!Array.isArray(chapter.mcqs)) return "Invalid chapter MCQs";
@@ -89,6 +109,8 @@ function validateChapter(chapter) {
     if (!chapter || typeof chapter !== "object") return "Invalid chapter";
     if (typeof chapter.name !== "string" || !chapter.name.trim()) return "Chapter name is required";
     if (chapter.reference !== undefined && typeof chapter.reference !== "string") return "Chapter reference must be text";
+    const lessonError = validateLesson(chapter.lesson);
+    if (lessonError) return lessonError;
 
     if (chapter.mcqs !== undefined) {
         if (!Array.isArray(chapter.mcqs)) return "Invalid chapter MCQs";
@@ -114,6 +136,7 @@ function normalizeCourse(body) {
         id: ch.id || `ch-${idx + 1}`,
         name: ch.name.trim(),
         reference: typeof ch.reference === "string" ? ch.reference.trim() : "",
+        lesson: normalizeLesson(ch.lesson),
         mcqs: (ch.mcqs || []).map(m => ({
             question: m.question.trim(),
             options: m.options.map(o => o.trim()),
@@ -239,6 +262,7 @@ function normalizeChapter(chapter, fallbackId) {
         id: String(chapter.id || fallbackId || "").trim() || `ch-${Date.now()}`,
         name: String(chapter.name || "").trim(),
         reference: typeof chapter.reference === "string" ? chapter.reference.trim() : "",
+        lesson: normalizeLesson(chapter.lesson),
         mcqs: Array.isArray(chapter.mcqs)
             ? chapter.mcqs.map(m => ({
                 question: m.question.trim(),
@@ -357,6 +381,7 @@ function hydrateCourse(course, items, index) {
             id: chapter.chapterId,
             name: chapter.name,
             reference: chapter.reference,
+            lesson: typeof chapter.lesson === "string" ? chapter.lesson : "",
             mcqs: (entry.mcqs.get(chapter.chapterId) || [])
                 .slice()
                 .sort(byOrder)
@@ -381,7 +406,8 @@ function summarizeCourse(course) {
         id: ch.id,
         name: ch.name,
         mcqCount: Array.isArray(ch.mcqs) ? ch.mcqs.length : 0,
-        flipCount: Array.isArray(ch.flips) ? ch.flips.length : 0
+        flipCount: Array.isArray(ch.flips) ? ch.flips.length : 0,
+        hasLesson: typeof ch.lesson === "string" && ch.lesson.trim().length > 0
     }));
     return { ...course, chapters, summary: true };
 }
@@ -467,6 +493,7 @@ function chapterItems(courseId, chapter, chapterOrder) {
         chapterId: chapter.id,
         name: chapter.name,
         reference: chapter.reference,
+        lesson: typeof chapter.lesson === "string" ? chapter.lesson : "",
         order: chapterOrder
     }];
     chapter.mcqs.forEach((mcq, order) => items.push({
@@ -667,6 +694,7 @@ exports.handler = async (event) => {
     const pathname = getPathname(event.path);
     const isContentWrite = CONTENT_WRITE_METHODS.has(event.httpMethod)
         && !pathname.startsWith("/feedback")
+        && pathname !== "/uploads"
         && response?.statusCode >= 200 && response?.statusCode < 300;
     if (isContentWrite) {
         try {
@@ -870,6 +898,23 @@ async function handleRequest(event) {
         admin(u);
         guestQuestionCache = null;
 
+        if (event.httpMethod === "POST" && pathname === "/uploads") {
+            const uploadRequest = JSON.parse(event.body || "{}");
+            const uploadError = validateUploadRequest(uploadRequest);
+            if (uploadError) {
+                return {
+                    statusCode: 400,
+                    headers: { ...cors(), "Content-Type": "application/json" },
+                    body: JSON.stringify({ message: uploadError })
+                };
+            }
+            return {
+                statusCode: 200,
+                headers: { ...cors(), "Content-Type": "application/json", "Cache-Control": "no-store" },
+                body: JSON.stringify(await createUploadUrl(uploadRequest))
+            };
+        }
+
         if (event.httpMethod === "PUT" && settingsMatch) {
             const body = JSON.parse(event.body || "{}");
             const settings = normalizeSettings(body);
@@ -961,6 +1006,8 @@ async function handleRequest(event) {
             }
 
             const chapter = normalizeChapter(body, chapterId);
+            // Older admin pages don't send the lesson; keep the saved one.
+            if (chapter.lesson === undefined) chapter.lesson = chapters[idx].lesson || "";
             chapters[idx] = chapter;
             if (isLegacyCourse(course)) {
                 await replaceCourseContent(courseId, chapters);
@@ -1060,6 +1107,16 @@ async function handleRequest(event) {
         }
 
         const course = normalizeCourse(body);
+        if (course.chapters.some(ch => ch.lesson === undefined)) {
+            const existingCourse = await getCourseById(course.id);
+            const existingChapters = existingCourse
+                ? hydrateCourse(existingCourse, ...(await cachedItemsAndIndex())).chapters
+                : [];
+            const lessonsById = new Map(existingChapters.map(ch => [String(ch.id), ch.lesson || ""]));
+            for (const chapter of course.chapters) {
+                if (chapter.lesson === undefined) chapter.lesson = lessonsById.get(String(chapter.id)) || "";
+            }
+        }
         await replaceCourseContent(course.id, course.chapters);
         await db.send(new PutCommand({ TableName: TABLE, Item: courseMetadata(course) }));
 
@@ -1099,6 +1156,8 @@ exports._test = {
     validateCourse,
     validateChapter,
     validateMcq,
+    validateLesson,
+    normalizeChapter,
     buildContentIndex,
     hydrateCourse,
     summarizeCourse
