@@ -278,15 +278,30 @@ function isLegacyCourse(course) {
     return Array.isArray(course.chapters);
 }
 
-async function getAllItems() {
+// Reads the whole table using several parallel scan segments, which is much
+// faster than one sequential scan for a table with tens of thousands of items.
+const SCAN_SEGMENTS = Math.max(1, Number(process.env.SCAN_SEGMENTS || 8));
+
+async function scanSegment(segment, totalSegments) {
     const items = [];
     let lastEvaluatedKey;
     do {
-        const result = await db.send(new ScanCommand({ TableName: TABLE, ExclusiveStartKey: lastEvaluatedKey }));
+        const result = await db.send(new ScanCommand({
+            TableName: TABLE,
+            ExclusiveStartKey: lastEvaluatedKey,
+            ...(totalSegments > 1 ? { Segment: segment, TotalSegments: totalSegments } : {})
+        }));
         items.push(...(result.Items || []));
         lastEvaluatedKey = result.LastEvaluatedKey;
     } while (lastEvaluatedKey);
     return items;
+}
+
+async function getAllItems() {
+    const segments = await Promise.all(
+        Array.from({ length: SCAN_SEGMENTS }, (_, segment) => scanSegment(segment, SCAN_SEGMENTS))
+    );
+    return segments.flat();
 }
 
 async function getFeedbackItems() {
@@ -405,7 +420,13 @@ async function bumpContentVersion() {
 }
 
 async function getCachedTable() {
-    const version = await getContentVersion();
+    let version = await getContentVersion();
+    if (!version) {
+        // First run: create the version marker so the cache can be reused
+        // until the next edit instead of expiring every few seconds.
+        await bumpContentVersion();
+        version = await getContentVersion();
+    }
     const now = Date.now();
     if (tableCache) {
         const fresh = version
