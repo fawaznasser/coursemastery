@@ -82,3 +82,29 @@ test("validates and normalizes feedback submissions", () => {
     assert.match(_test.validateFeedbackSubmission({ ...submission, rating: 0 }), /between 1 and 5/);
     assert.match(_test.validateFeedbackSubmission({ ...submission, email: "invalid" }), /valid email/);
 });
+
+test("buildContentIndex and hydrateCourse rebuild chapters in order", () => {
+    const { buildContentIndex, hydrateCourse, summarizeCourse } = require("../courses.js")._test;
+    const items = [
+        { id: "c1", name: "Course 1" },
+        { type: "course-content", contentType: "chapter", courseId: "c1", chapterId: "b", name: "B", order: 1 },
+        { type: "course-content", contentType: "chapter", courseId: "c1", chapterId: "a", name: "A", order: 0 },
+        { type: "course-content", contentType: "mcq", courseId: "c1", chapterId: "a", order: 1, question: "Q2", options: ["x", "y"], answerIndex: 0, difficulty: "easy" },
+        { type: "course-content", contentType: "mcq", courseId: "c1", chapterId: "a", order: 0, question: "Q1", options: ["x", "y"], answerIndex: 1, difficulty: "hard", explanation: "E" },
+        { type: "course-content", contentType: "flip", courseId: "c1", chapterId: "b", order: 0, front: "F", back: "K" },
+        { type: "course-content", contentType: "mcq", courseId: "c2", chapterId: "a", order: 0, question: "Other", options: ["x", "y"], answerIndex: 0, difficulty: "easy" }
+    ];
+    const course = hydrateCourse(items[0], items, buildContentIndex(items));
+    assert.deepEqual(course.chapters.map(c => c.id), ["a", "b"]);
+    assert.deepEqual(course.chapters[0].mcqs.map(m => m.question), ["Q1", "Q2"]);
+    assert.equal(course.chapters[0].mcqs[1].explanation, "");
+    assert.deepEqual(course.chapters[1].flips, [{ front: "F", back: "K" }]);
+    // same result without a prebuilt index
+    assert.deepEqual(hydrateCourse(items[0], items), course);
+    const summary = summarizeCourse(course);
+    assert.deepEqual(summary.chapters, [
+        { id: "a", name: "A", mcqCount: 2, flipCount: 0 },
+        { id: "b", name: "B", mcqCount: 0, flipCount: 1 }
+    ]);
+    assert.equal(summary.summary, true);
+});

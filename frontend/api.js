@@ -47,6 +47,9 @@ export const API = {
     getFeedback: () => request("/feedback"),
     deleteFeedback: (id) => request(`/feedback/${encodeURIComponent(id)}`, "DELETE"),
     getCourses: () => request("/courses"),
+    // Course list without questions (names, chapter names, counts). Older
+    // backends ignore ?summary and return full courses, which still works.
+    getCourseSummaries: () => request("/courses?summary=1"),
     getSettings: () => request("/settings"),
     saveSettings: (settings) => request("/settings", "PUT", settings),
     saveCourse: (c) => request("/courses", "POST", c),

@@ -14,6 +14,7 @@ const {
 const { randomUUID } = require("node:crypto");
 
 const { user, admin } = require("./auth");
+const { handOffIfTooLarge } = require("./largeResponse");
 
 const ddbClient = new DynamoDBClient({});
 const db = DynamoDBDocumentClient.from(ddbClient);
@@ -306,20 +307,44 @@ function contentItemsForCourse(items, courseId) {
     return items.filter(item => item?.type === "course-content" && item.courseId === courseId);
 }
 
-function hydrateCourse(course, items) {
-    const content = contentItemsForCourse(items, course.id);
-    if (!content.length) return { ...course, chapters: Array.isArray(course.chapters) ? course.chapters : [] };
+// Groups every content item by course and chapter in one pass, so building
+// courses costs O(items) instead of O(courses x items x chapters).
+function buildContentIndex(items) {
+    const byCourse = new Map();
+    for (const item of items) {
+        if (item?.type !== "course-content") continue;
+        let entry = byCourse.get(item.courseId);
+        if (!entry) {
+            entry = { chapters: [], mcqs: new Map(), flips: new Map() };
+            byCourse.set(item.courseId, entry);
+        }
+        if (item.contentType === "chapter") {
+            entry.chapters.push(item);
+        } else if (item.contentType === "mcq" || item.contentType === "flip") {
+            const bucket = item.contentType === "mcq" ? entry.mcqs : entry.flips;
+            if (!bucket.has(item.chapterId)) bucket.set(item.chapterId, []);
+            bucket.get(item.chapterId).push(item);
+        }
+    }
+    return byCourse;
+}
 
-    const chapters = content
-        .filter(item => item.contentType === "chapter")
-        .sort((a, b) => a.order - b.order)
+function hydrateCourse(course, items, index) {
+    const entry = (index || buildContentIndex(items)).get(course.id);
+    if (!entry || !entry.chapters.length) {
+        return { ...course, chapters: Array.isArray(course.chapters) ? course.chapters : [] };
+    }
+    const byOrder = (a, b) => a.order - b.order;
+    const chapters = entry.chapters
+        .slice()
+        .sort(byOrder)
         .map(chapter => ({
             id: chapter.chapterId,
             name: chapter.name,
             reference: chapter.reference,
-            mcqs: content
-                .filter(item => item.contentType === "mcq" && item.chapterId === chapter.chapterId)
-                .sort((a, b) => a.order - b.order)
+            mcqs: (entry.mcqs.get(chapter.chapterId) || [])
+                .slice()
+                .sort(byOrder)
                 .map(({ question, options, answerIndex, difficulty, explanation }) => ({
                     question,
                     options,
@@ -327,12 +352,89 @@ function hydrateCourse(course, items) {
                     difficulty,
                     explanation: typeof explanation === "string" ? explanation : ""
                 })),
-            flips: content
-                .filter(item => item.contentType === "flip" && item.chapterId === chapter.chapterId)
-                .sort((a, b) => a.order - b.order)
+            flips: (entry.flips.get(chapter.chapterId) || [])
+                .slice()
+                .sort(byOrder)
                 .map(({ front, back }) => ({ front, back }))
         }));
     return { ...course, chapters };
+}
+
+// Course list without questions: chapter names plus question and card counts.
+function summarizeCourse(course) {
+    const chapters = (course.chapters || []).map(ch => ({
+        id: ch.id,
+        name: ch.name,
+        mcqCount: Array.isArray(ch.mcqs) ? ch.mcqs.length : 0,
+        flipCount: Array.isArray(ch.flips) ? ch.flips.length : 0
+    }));
+    return { ...course, chapters, summary: true };
+}
+
+// Warm-Lambda cache of the whole table. Every successful write bumps a small
+// version item; reads compare against it (one cheap GetItem) so a cache in any
+// Lambda instance is never served stale after an edit.
+const CONTENT_VERSION_ID = "__content_version__";
+const UNVERSIONED_CACHE_MS = 15000;
+let tableCache = null;
+
+async function getContentVersion() {
+    const result = await db.send(new GetCommand({
+        TableName: TABLE,
+        Key: { id: CONTENT_VERSION_ID },
+        ConsistentRead: true
+    }));
+    return result.Item?.version || null;
+}
+
+async function bumpContentVersion() {
+    tableCache = null;
+    await db.send(new PutCommand({
+        TableName: TABLE,
+        // Stored as "course-content" (with no real course) so older code that
+        // lists every non-content item as a course never shows it.
+        Item: {
+            id: CONTENT_VERSION_ID,
+            type: "course-content",
+            contentType: "version",
+            courseId: CONTENT_VERSION_ID,
+            version: randomUUID(),
+            updatedAt: new Date().toISOString()
+        }
+    }));
+}
+
+async function getCachedTable() {
+    const version = await getContentVersion();
+    const now = Date.now();
+    if (tableCache) {
+        const fresh = version
+            ? tableCache.version === version
+            : now - tableCache.loadedAt < UNVERSIONED_CACHE_MS;
+        if (fresh) return tableCache;
+    }
+    const items = await getAllItems();
+    tableCache = { items, index: buildContentIndex(items), version, loadedAt: now, courses: null };
+    return tableCache;
+}
+
+async function cachedItemsAndIndex() {
+    const cache = await getCachedTable();
+    return [cache.items, cache.index];
+}
+
+function wantsSummary(event) {
+    const fromParams = event.queryStringParameters?.summary;
+    if (fromParams !== undefined && fromParams !== null) return fromParams !== "0" && fromParams !== "false";
+    const query = String(event.path || "").split("?")[1] || "";
+    return new URLSearchParams(query).has("summary");
+}
+
+function isCourseItem(item) {
+    return item?.id !== SETTINGS_ID
+        && item?.id !== CONTENT_VERSION_ID
+        && item?.type !== "course-content"
+        && item?.type !== "feedback";
 }
 
 function chapterItems(courseId, chapter, chapterOrder) {
@@ -396,7 +498,7 @@ async function batchWrite(requests) {
 }
 
 async function replaceCourseContent(courseId, chapters) {
-    const existing = contentItemsForCourse(await getAllItems(), courseId);
+    const existing = contentItemsForCourse((await getCachedTable()).items, courseId);
     const nextItems = chapters.flatMap((chapter, order) => chapterItems(courseId, chapter, order));
 
     // Put replacement content first so a failed save does not leave the
@@ -411,7 +513,7 @@ async function replaceCourseContent(courseId, chapters) {
 }
 
 async function replaceChapterContent(courseId, chapter, chapterOrder) {
-    const existing = contentItemsForCourse(await getAllItems(), courseId)
+    const existing = contentItemsForCourse((await getCachedTable()).items, courseId)
         .filter(item => item.chapterId === chapter.id);
     const nextItems = chapterItems(courseId, chapter, chapterOrder);
 
@@ -427,10 +529,13 @@ async function replaceChapterContent(courseId, chapter, chapterOrder) {
 }
 
 async function getHydratedCourses() {
-    const items = await getAllItems();
-    return items
-        .filter(item => item?.id !== SETTINGS_ID && item?.type !== "course-content" && item?.type !== "feedback")
-        .map(course => hydrateCourse(course, items));
+    const cache = await getCachedTable();
+    if (!cache.courses) {
+        cache.courses = cache.items
+            .filter(isCourseItem)
+            .map(course => hydrateCourse(course, cache.items, cache.index));
+    }
+    return cache.courses;
 }
 
 const GUEST_QUESTION_LIMIT = 100;
@@ -534,7 +639,25 @@ function payloadTooLargeResponse(event, err) {
     };
 }
 
+const CONTENT_WRITE_METHODS = new Set(["POST", "PUT", "DELETE"]);
+
 exports.handler = async (event) => {
+    const response = await handleRequest(event);
+    const pathname = getPathname(event.path);
+    const isContentWrite = CONTENT_WRITE_METHODS.has(event.httpMethod)
+        && !pathname.startsWith("/feedback")
+        && response?.statusCode >= 200 && response?.statusCode < 300;
+    if (isContentWrite) {
+        try {
+            await bumpContentVersion();
+        } catch (err) {
+            console.error("CONTENT VERSION BUMP ERROR:", err);
+        }
+    }
+    return response;
+};
+
+async function handleRequest(event) {
     try {
         if (event.httpMethod === "OPTIONS") {
             return { statusCode: 200, headers: cors(), body: "" };
@@ -667,12 +790,16 @@ exports.handler = async (event) => {
         }
 
         if (event.httpMethod === "GET" && !chapterCollectionMatch && !chapterItemMatch) {
-            const items = await getHydratedCourses();
+            const courses = await getHydratedCourses();
+            const items = wantsSummary(event) ? courses.map(summarizeCourse) : courses;
+            const coursesBody = JSON.stringify(items);
+            const handoff = await handOffIfTooLarge(event, coursesBody, cors());
+            if (handoff) return handoff;
 
             return {
                 statusCode: 200,
                 headers: { ...cors(), "Content-Type": "application/json" },
-                body: JSON.stringify(items)
+                body: coursesBody
             };
         }
 
@@ -689,7 +816,7 @@ exports.handler = async (event) => {
             return {
                 statusCode: 200,
                 headers: { ...cors(), "Content-Type": "application/json" },
-                body: JSON.stringify(hydrateCourse(course, await getAllItems()).chapters)
+                body: JSON.stringify(hydrateCourse(course, ...(await cachedItemsAndIndex())).chapters)
             };
         }
 
@@ -704,7 +831,7 @@ exports.handler = async (event) => {
                     body: JSON.stringify({ message: "Course not found" })
                 };
             }
-            const chapter = hydrateCourse(course, await getAllItems()).chapters.find(ch => String(ch.id) === chapterId);
+            const chapter = hydrateCourse(course, ...(await cachedItemsAndIndex())).chapters.find(ch => String(ch.id) === chapterId);
             if (!chapter) {
                 return {
                     statusCode: 404,
@@ -754,7 +881,7 @@ exports.handler = async (event) => {
                 };
             }
 
-            const chapters = hydrateCourse(course, await getAllItems()).chapters;
+            const chapters = hydrateCourse(course, ...(await cachedItemsAndIndex())).chapters;
             const chapter = normalizeChapter(body);
             if (chapters.some(ch => String(ch.id) === chapter.id)) {
                 return {
@@ -802,7 +929,7 @@ exports.handler = async (event) => {
                 };
             }
 
-            const chapters = hydrateCourse(course, await getAllItems()).chapters;
+            const chapters = hydrateCourse(course, ...(await cachedItemsAndIndex())).chapters;
             const idx = chapters.findIndex(ch => String(ch.id) === chapterId);
             if (idx < 0) {
                 return {
@@ -840,7 +967,7 @@ exports.handler = async (event) => {
                 };
             }
 
-            const chapters = hydrateCourse(course, await getAllItems()).chapters;
+            const chapters = hydrateCourse(course, ...(await cachedItemsAndIndex())).chapters;
             const nextChapters = chapters.filter(ch => String(ch.id) !== chapterId);
             if (nextChapters.length === chapters.length) {
                 return {
@@ -853,7 +980,7 @@ exports.handler = async (event) => {
             if (isLegacyCourse(course)) {
                 await replaceCourseContent(courseId, nextChapters);
             } else {
-                const existing = contentItemsForCourse(await getAllItems(), courseId)
+                const existing = contentItemsForCourse((await getCachedTable()).items, courseId)
                     .filter(item => item.chapterId === chapterId);
                 await batchWrite(existing.map(item => ({ DeleteRequest: { Key: { id: item.id } } })));
             }
@@ -877,7 +1004,7 @@ exports.handler = async (event) => {
             }
 
             const normalizedCourseId = String(courseId).trim();
-            const content = contentItemsForCourse(await getAllItems(), normalizedCourseId);
+            const content = contentItemsForCourse((await getCachedTable()).items, normalizedCourseId);
             await batchWrite([
                 { DeleteRequest: { Key: { id: normalizedCourseId } } },
                 ...content.map(item => ({ DeleteRequest: { Key: { id: item.id } } }))
@@ -940,7 +1067,7 @@ exports.handler = async (event) => {
             body: JSON.stringify(response)
         };
     }
-};
+}
 
 exports._test = {
     getGuestQuestionSample,
@@ -950,5 +1077,8 @@ exports._test = {
     validateFeedbackSubmission,
     validateCourse,
     validateChapter,
-    validateMcq
+    validateMcq,
+    buildContentIndex,
+    hydrateCourse,
+    summarizeCourse
 };

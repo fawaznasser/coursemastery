@@ -467,9 +467,56 @@
 
         function counts(course) {
             const chapters = Array.isArray(course.chapters) ? course.chapters : [];
-            const mcq = chapters.reduce((n, c) => n + (Array.isArray(c.mcqs) ? c.mcqs.length : 0), 0);
-            const flip = chapters.reduce((n, c) => n + (Array.isArray(c.flips) ? c.flips.length : 0), 0);
+            const mcq = chapters.reduce((n, c) => n + (Array.isArray(c.mcqs) ? c.mcqs.length : (Number(c.mcqCount) || 0)), 0);
+            const flip = chapters.reduce((n, c) => n + (Array.isArray(c.flips) ? c.flips.length : (Number(c.flipCount) || 0)), 0);
             return { chapters: chapters.length, mcq, flip };
+        }
+
+        // Full chapters (with questions) for one course, cached for this browser
+        // session and keyed by the course's updatedAt so edits are picked up.
+        const COURSE_CACHE_PREFIX = "cm-course-chapters:";
+
+        function courseCacheKey(course) {
+            return `${COURSE_CACHE_PREFIX}${course.id}`;
+        }
+
+        function readCachedChapters(course) {
+            try {
+                const raw = sessionStorage.getItem(courseCacheKey(course));
+                if (!raw) return null;
+                const cached = JSON.parse(raw);
+                if (!course.updatedAt || cached.updatedAt !== course.updatedAt) return null;
+                return Array.isArray(cached.chapters) ? cached.chapters : null;
+            } catch {
+                return null;
+            }
+        }
+
+        function writeCachedChapters(course, chapters) {
+            if (!course.updatedAt) return;
+            const value = JSON.stringify({ updatedAt: course.updatedAt, chapters });
+            try {
+                for (let i = sessionStorage.length - 1; i >= 0; i--) {
+                    const key = sessionStorage.key(i);
+                    if (key && key.startsWith(COURSE_CACHE_PREFIX) && key !== courseCacheKey(course)) {
+                        sessionStorage.removeItem(key);
+                    }
+                }
+                sessionStorage.setItem(courseCacheKey(course), value);
+            } catch {
+                // Storage full or unavailable: the course just loads from the API next time.
+            }
+        }
+
+        async function loadFullCourse(course) {
+            const hasQuestions = Array.isArray(course.chapters)
+                && course.chapters.every(ch => Array.isArray(ch.mcqs));
+            if (hasQuestions && !course.summary) return course;
+            const cached = readCachedChapters(course);
+            if (cached) return { ...course, chapters: cached, summary: false };
+            const chapters = await API.getCourseChapters(course.id);
+            writeCachedChapters(course, chapters);
+            return { ...course, chapters, summary: false };
         }
 
         function guestCourseFromQuestions(payload) {
@@ -1232,19 +1279,24 @@
                     siteSettings = null;
                     configureFeedback(null);
                 }
-                courses = await API.getCourses();
-                renderCourses();
+                courses = await API.getCourseSummaries();
                 const selectedId = new URLSearchParams(location.search).get("course");
                 selectedCourse = courses.find(c => String(c?.id) === selectedId) || null;
+                renderCourses();
 
                 if (selectedCourse) {
+                    statusEl.textContent = "Loading course questions...";
+                    const [fullCourse, progress] = await Promise.all([
+                        loadFullCourse(selectedCourse),
+                        API.getProgress(selectedCourse.id).catch(err => {
+                            console.error("PROGRESS LOAD ERROR:", err);
+                            return null;
+                        })
+                    ]);
+                    selectedCourse = fullCourse;
+                    courses = courses.map(c => (c.id === fullCourse.id ? fullCourse : c));
+                    progressRecord = progress;
                     statusEl.textContent = "Preparing adaptive assessment...";
-                    try {
-                        progressRecord = await API.getProgress(selectedCourse.id);
-                    } catch (err) {
-                        console.error("PROGRESS LOAD ERROR:", err);
-                        progressRecord = null;
-                    }
                     const requestedChapterId = new URLSearchParams(location.search).get("chapter")
                         || progressRecord?.activeChapterId;
                     selectedChapterId = normalizeSelectedChapter(selectedCourse, requestedChapterId);
