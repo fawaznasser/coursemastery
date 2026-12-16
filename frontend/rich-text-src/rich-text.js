@@ -60,7 +60,7 @@ DOMPurify.addHook("afterSanitizeAttributes", node => {
 });
 
 const PURIFY_OPTIONS = {
-    USE_PROFILES: { html: true, mathMl: true },
+    USE_PROFILES: { html: true, svg: true, mathMl: true },
     ADD_ATTR: ["target", "loading", "decoding"],
     FORBID_TAGS: ["style", "iframe", "form", "input", "button"]
 };

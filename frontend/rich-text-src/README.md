@@ -13,13 +13,13 @@ To rebuild after editing `rich-text.js`:
 ```bash
 mkdir -p /tmp/richbuild && cd /tmp/richbuild
 npm init -y && npm i marked@15 dompurify@3 katex@0.16 esbuild@0.24
-npx esbuild <repo>/frontend/rich-text-src/rich-text.js --bundle --format=esm --minify \
+npx esbuild <repo>/frontend/rich-text-src/rich-text.js --bundle --format=esm --minify --main-fields=module,main \
   --legal-comments=eof --outfile=<repo>/frontend/vendor/rich-text.js
 cp node_modules/katex/dist/katex.min.css <repo>/frontend/vendor/katex/
 cp node_modules/katex/dist/fonts/*.woff2 <repo>/frontend/vendor/katex/fonts/
 ```
 
-Then bump `?v=RICH2` where the pages import it.
+Then bump `?v=RICH3` where the pages import it.
 
 ## Writing content
 

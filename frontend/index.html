@@ -318,7 +318,7 @@
         async function ensureRichText() {
             if (richModule) return;
             try {
-                richModule = await import("./vendor/rich-text.js?v=RICH2");
+                richModule = await import("./vendor/rich-text.js?v=RICH3");
             } catch (err) {
                 console.error("RICH TEXT LOAD ERROR:", err);
             }
