@@ -512,6 +512,9 @@
         });
         syncLoadingState();
         let siteSettings = null;
+        // "Review my mistakes": quiz only on questions answered wrong before.
+        let reviewMistakes = false;
+        let pendingAnswerCount = 0;
         let adaptive = {
             bank: [],
             remaining: [],
@@ -759,6 +762,7 @@
                         : chapterId;
                     all.push({
                         id: `${chapterId}-${qIdx}`,
+                        key: lessonCheckKey(`${chapterId}|${m.question || ""}`),
                         chapterId,
                         objectiveId,
                         chapterName: ch.name || `Chapter ${chIdx + 1}`,
@@ -777,8 +781,66 @@
             return all;
         }
 
+        // ---- Mistakes: per chapter, the questions a student got wrong and has
+        // not answered correctly since. Saved with progress when signed in, in
+        // this browser for guests.
+        function mistakesStorageKey() {
+            return `cm-mistakes:${selectedCourse?.id}`;
+        }
+
+        function mistakesMap() {
+            if (!guestMode && progressRecord) {
+                progressRecord.mistakes ||= {};
+                return progressRecord.mistakes;
+            }
+            try {
+                const local = JSON.parse(localStorage.getItem(mistakesStorageKey()) || "{}");
+                return local && typeof local === "object" ? local : {};
+            } catch {
+                return {};
+            }
+        }
+
+        function mistakeKeysFor(chapterKey) {
+            return new Set(mistakesMap()[chapterKey] || []);
+        }
+
+        function scopedMistakeCount(course = selectedCourse) {
+            return buildQuestionBank(course).filter(q => mistakeKeysFor(q.chapterId).has(q.key)).length;
+        }
+
+        // Updates the list for one chapter; returns the new key list.
+        function updateMistakes(q, correct) {
+            const keys = mistakeKeysFor(q.chapterId);
+            if (correct) keys.delete(q.key); else keys.add(q.key);
+            const list = [...keys].slice(-400);
+            const map = mistakesMap();
+            if (list.length) map[q.chapterId] = list; else delete map[q.chapterId];
+            if (guestMode || !progressRecord) {
+                try { localStorage.setItem(mistakesStorageKey(), JSON.stringify(map)); } catch {}
+            }
+            return list;
+        }
+
+        // ---- Private usage stats (see the admin Usage panel).
+        function logChapterOpen() {
+            if (guestMode || !selectedCourse) return;
+            if (selectedChapterId) API.logActivity({ event: "chapter", courseId: selectedCourse.id, chapterId: selectedChapterId });
+        }
+
+        function flushAnswerCount() {
+            if (guestMode || !selectedCourse || !pendingAnswerCount) return;
+            API.logActivity({ event: "answers", courseId: selectedCourse.id, count: Math.min(500, pendingAnswerCount) });
+            pendingAnswerCount = 0;
+        }
+        window.addEventListener("pagehide", flushAnswerCount);
+        document.addEventListener("visibilitychange", () => {
+            if (document.visibilityState === "hidden") flushAnswerCount();
+        });
+
         function resetAdaptiveForCourse(course) {
-            const bank = buildQuestionBank(course);
+            let bank = buildQuestionBank(course);
+            if (reviewMistakes) bank = bank.filter(q => mistakeKeysFor(q.chapterId).has(q.key));
             answerFeedback = null;
             const studentByObjective = {};
             const questionRatings = {};
@@ -882,10 +944,18 @@
             adaptive.currentQuestion = best;
         }
 
-        async function saveProgress() {
+        async function saveProgress(extra = {}) {
             if (!selectedCourse || !adaptive.bank.length) return;
+            if (reviewMistakes) {
+                // Review rounds don't change the chapter's saved score.
+                if (guestMode || !extra.mistakes) return;
+                progressRecord = await API.saveProgress(selectedCourse.id, extra);
+                statusEl.textContent = `Reviewing mistakes: ${scopedMistakeCount()} left.`;
+                return;
+            }
             const pct = Math.round((totalAnswered() / adaptive.bank.length) * 100);
             const payload = {
+                ...extra,
                 completed: pct === 100,
                 progressPct: pct,
                 chapterId: selectedChapterId,
@@ -905,7 +975,9 @@
         }
 
         async function selectStudyChapter(nextChapterId) {
+            flushAnswerCount();
             selectedChapterId = normalizeSelectedChapter(selectedCourse, nextChapterId);
+            logChapterOpen();
             flipCardIndex = 0;
             flipCardRevealed = false;
             resetAdaptiveForCourse(selectedCourse);
@@ -973,8 +1045,11 @@
                 correctIndex: q.answerIndex,
                 correct
             };
+            const mistakeKeys = updateMistakes(q, correct);
+            pendingAnswerCount += 1;
+            if (pendingAnswerCount >= 10) flushAnswerCount();
             renderSelected();
-            await saveProgress();
+            await saveProgress({ mistakes: { chapterId: q.chapterId, keys: mistakeKeys } });
             renderSelected();
             updateStats();
             showFeedbackPrompt(false);
@@ -990,7 +1065,16 @@
         async function restartAssessment() {
             if (!selectedCourse) return;
             resetAdaptiveForCourse(selectedCourse);
-            progressRecord = null;
+            if (reviewMistakes) {
+                renderSelected();
+                updateStats();
+                statusEl.textContent = `Reviewing mistakes: ${adaptive.bank.length} question(s).`;
+                return;
+            }
+            // Keep the student's mistake list and lesson checklists.
+            progressRecord = progressRecord && !guestMode
+                ? { mistakes: progressRecord.mistakes, lessonChecks: progressRecord.lessonChecks }
+                : null;
             renderSelected();
             await saveProgress();
             updateStats();
@@ -1157,6 +1241,16 @@
             });
             const nextQuestionBtn = selectedBox.querySelector("[data-next-question]");
             if (nextQuestionBtn) nextQuestionBtn.onclick = advanceQuestion;
+            const reviewBtn = selectedBox.querySelector("[data-review-mistakes]");
+            if (reviewBtn) reviewBtn.onclick = () => {
+                reviewMistakes = !reviewMistakes;
+                resetAdaptiveForCourse(selectedCourse);
+                renderSelected();
+                updateStats();
+                statusEl.textContent = reviewMistakes
+                    ? `Reviewing mistakes: ${adaptive.bank.length} question(s).`
+                    : `Studying: ${selectedChapterName(selectedCourse)}.`;
+            };
             const restartBtn = selectedBox.querySelector("[data-restart]");
             if (restartBtn) restartBtn.onclick = async () => { await restartAssessment(); };
             selectedBox.querySelectorAll("[data-view]").forEach((btn) => {
@@ -1333,9 +1427,10 @@
                     ${studyView === "lesson" ? renderLessonView() : studyView === "assessment" ? `
                         <div class="mb-5 rounded-lg border border-blue-100 bg-blue-50 p-3">
                             <div class="mb-2 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                                <span class="text-sm font-extrabold text-blue-950">Assessment Progress</span>
+                                <span class="text-sm font-extrabold text-blue-950">${reviewMistakes ? "Reviewing your mistakes" : "Assessment Progress"}</span>
                                 <div class="flex flex-wrap items-center gap-2">
                                     <span class="font-mono text-xs font-semibold text-blue-800">${totalAnswered()} / ${adaptive.bank.length}</span>
+                                    <button type="button" data-review-mistakes="1" class="rounded border px-2 py-0.5 text-[11px] font-bold ${reviewMistakes ? "border-slate-500 bg-white text-slate-700 hover:bg-slate-50" : "border-rose-600 bg-rose-500 text-white hover:bg-rose-600"}">${reviewMistakes ? "Back to all questions" : `Review my mistakes (${scopedMistakeCount()})`}</button>
                                     <button type="button" data-restart="1" class="rounded border border-amber-600 bg-amber-500 px-2 py-0.5 text-[11px] font-bold text-white hover:bg-amber-600">Restart</button>
                                 </div>
                             </div>
@@ -1402,6 +1497,10 @@
                                             </button>
                                         </div>
                                     ` : ""}
+                                </section>
+                            ` : reviewMistakes ? `
+                                <section class="mb-5 rounded-lg border border-emerald-300 bg-emerald-100 p-4 text-sm font-bold text-emerald-900">
+                                    ${scopedMistakeCount() ? `Review round done. ${scopedMistakeCount()} question(s) still to fix in ${esc(selectedChapterName(selectedCourse))}; press Restart to go again.` : `No mistakes left to review in ${esc(selectedChapterName(selectedCourse))}. Nice work!`}
                                 </section>
                             ` : adaptive.bank.length ? `
                                 <section class="mb-5 rounded-lg border border-emerald-300 bg-emerald-100 p-4 text-sm font-bold text-emerald-900">
@@ -1489,6 +1588,13 @@
                     configureFeedback(null);
                 }
                 courses = await API.getCourseSummaries();
+                try {
+                    const visitKey = `cm-visit-logged:${new Date().toDateString()}`;
+                    if (!sessionStorage.getItem(visitKey)) {
+                        sessionStorage.setItem(visitKey, "1");
+                        API.logActivity({ event: "visit" });
+                    }
+                } catch {}
                 const selectedId = new URLSearchParams(location.search).get("course");
                 selectedCourse = courses.find(c => String(c?.id) === selectedId) || null;
                 renderCourses();
@@ -1510,6 +1616,8 @@
                     const requestedChapterId = new URLSearchParams(location.search).get("chapter")
                         || progressRecord?.activeChapterId;
                     selectedChapterId = normalizeSelectedChapter(selectedCourse, requestedChapterId);
+                    API.logActivity({ event: "course", courseId: selectedCourse.id });
+                    logChapterOpen();
                     resetAdaptiveForCourse(selectedCourse);
                     renderSelected();
                     statusEl.textContent = "Ready";

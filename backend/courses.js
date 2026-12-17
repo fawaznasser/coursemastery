@@ -15,6 +15,7 @@ const { randomUUID } = require("node:crypto");
 
 const { user, admin } = require("./auth");
 const { handOffIfTooLarge } = require("./largeResponse");
+const stats = require("./stats");
 const { createUploadUrl, validateUploadRequest } = require("./media");
 
 const ddbClient = new DynamoDBClient({});
@@ -707,6 +708,7 @@ exports.handler = async (event) => {
     const isContentWrite = CONTENT_WRITE_METHODS.has(event.httpMethod)
         && !pathname.startsWith("/feedback")
         && pathname !== "/uploads"
+        && pathname !== "/activity"
         && response?.statusCode >= 200 && response?.statusCode < 300;
     if (isContentWrite) {
         try {
@@ -728,6 +730,11 @@ async function handleRequest(event) {
 
         if (event.httpMethod === "GET" && pathname === "/guest/questions") {
             const payload = await getCachedGuestPayload();
+            try {
+                await stats.recordGuestLoad(db, FEEDBACK_TABLE);
+            } catch (err) {
+                console.error("GUEST STATS ERROR:", err);
+            }
             return {
                 statusCode: 200,
                 headers: {
@@ -785,6 +792,42 @@ async function handleRequest(event) {
         }
 
         const u = user(event);
+
+        if (event.httpMethod === "POST" && pathname === "/activity") {
+            let body;
+            try {
+                body = JSON.parse(event.body || "{}");
+            } catch {
+                body = null;
+            }
+            const activityError = stats.validateActivity(body);
+            if (activityError) {
+                return {
+                    statusCode: 400,
+                    headers: { ...cors(), "Content-Type": "application/json" },
+                    body: JSON.stringify({ message: activityError })
+                };
+            }
+            try {
+                await stats.recordActivity(db, FEEDBACK_TABLE, u.sub, body);
+            } catch (err) {
+                console.error("ACTIVITY STATS ERROR:", err);
+            }
+            return { statusCode: 204, headers: { ...cors(), "Cache-Control": "no-store" }, body: "" };
+        }
+
+        if (event.httpMethod === "GET" && pathname === "/stats") {
+            admin(u);
+            const requested = Number(event.queryStringParameters?.days || 30);
+            const days = Math.max(7, Math.min(stats.MAX_DAYS, Number.isFinite(requested) ? Math.round(requested) : 30));
+            const items = await stats.loadStatItems(db, FEEDBACK_TABLE, days);
+            return {
+                statusCode: 200,
+                headers: { ...cors(), "Content-Type": "application/json", "Cache-Control": "no-store" },
+                body: JSON.stringify(stats.summarizeStats(items, days))
+            };
+        }
+
         const settingsMatch = pathname === "/settings";
         const feedbackMatch = pathname === "/feedback";
         const feedbackItemMatch = pathname.match(/^\/feedback\/([^/]+)$/);

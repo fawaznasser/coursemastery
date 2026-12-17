@@ -178,3 +178,50 @@ test("course ids in the path are decoded", () => {
     assert.equal(pathCourseId({ pathParameters: { id: "Stat 230" } }), "Stat 230");
     assert.equal(pathCourseId({ pathParameters: { id: "100%" } }), "100%");
 });
+
+test("usage stats: validation, recording and summary", async () => {
+    const stats = require("../stats.js");
+    assert.equal(stats.validateActivity({ event: "visit" }), null);
+    assert.equal(stats.validateActivity({ event: "chapter", courseId: "Stat 230", chapterId: "c1" }), null);
+    assert.match(stats.validateActivity({ event: "answers", courseId: "Stat 230", count: 0 }), /count/);
+    assert.match(stats.validateActivity({ event: "hack" }), /Unknown/);
+    assert.notEqual(stats.hashUser("abc"), "abc");
+
+    // Tiny fake DynamoDB that understands the update expressions used.
+    const items = new Map();
+    const db = { async send(cmd) {
+        const i = cmd.input;
+        if (cmd.constructor.name === "UpdateCommand") {
+            const it = items.get(i.Key.id) || { id: i.Key.id };
+            const names = i.ExpressionAttributeNames || {}, vals = i.ExpressionAttributeValues;
+            const [setPart, addPart] = i.UpdateExpression.replace(/^SET /, "").split(" ADD ");
+            for (const a of setPart.split(", ")) { const [k, v] = a.split(" = "); it[names[k] || k] = vals[v]; }
+            for (const a of (addPart || "").split(", ").filter(Boolean)) {
+                const [k, v] = a.split(" "); const key = names[k] || k; const val = vals[v];
+                if (val instanceof Set) it[key] = new Set([...(it[key] || []), ...val]); else it[key] = (it[key] || 0) + val;
+            }
+            items.set(i.Key.id, it); return {};
+        }
+        return { Items: [...items.values()] };
+    } };
+    const now = new Date("2026-12-17T10:00:00Z");
+    await stats.recordActivity(db, "t", "userA", { event: "visit" }, now);
+    await stats.recordActivity(db, "t", "userA", { event: "course", courseId: "Stat 230" }, now);
+    await stats.recordActivity(db, "t", "userB", { event: "chapter", courseId: "Stat 230", chapterId: "c1" }, now);
+    await stats.recordActivity(db, "t", "userB", { event: "answers", courseId: "Stat 230", count: 7 }, now);
+    await stats.recordGuestLoad(db, "t", now);
+    const s = stats.summarizeStats([...items.values()], 30, "2026-12-17");
+    assert.equal(s.students.today, 2);
+    assert.equal(s.daily.at(-1).visits, 1);
+    assert.equal(s.daily.at(-1).guestLoads, 1);
+    assert.equal(s.daily.at(-1).answers, 7);
+    assert.deepEqual(s.courses[0], { courseId: "Stat 230", students7: 2, students: 2, opens: 1, answers: 7, chapters: [{ chapterId: "c1", opens: 1 }] });
+    assert.ok(!JSON.stringify(s).includes(stats.hashUser("userA")));
+});
+
+test("progress accepts mistake lists", () => {
+    const { validateProgress } = require("../progress.js")._test;
+    assert.equal(validateProgress({ mistakes: { chapterId: "c1", keys: ["a1", "b2"] } }), null);
+    assert.equal(validateProgress({ mistakes: { chapterId: "c1", keys: [] } }), null);
+    assert.match(validateProgress({ mistakes: { chapterId: "c1", keys: new Array(401).fill("x") } }), /mistakes list/);
+});

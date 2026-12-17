@@ -241,6 +241,25 @@
                         <button type="submit" class="rounded-lg border border-amber-700 bg-amber-500 px-3 py-2 text-sm font-bold text-white shadow-sm hover:bg-amber-600">Save Site Settings</button>
                     </form>
                 </section>
+                <section class="mb-4 rounded-lg border border-emerald-200 bg-emerald-50/60 p-4">
+                    <div class="mb-3 flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                            <h2 class="text-lg font-extrabold text-emerald-950">Usage</h2>
+                            <p class="text-xs font-semibold text-emerald-800">Private to admins. Students are counted anonymously; no names or emails are stored.</p>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <select id="usageDays" class="rounded-lg border border-emerald-300 bg-white px-2 py-1.5 text-xs font-bold text-emerald-900">
+                                <option value="7">Last 7 days</option>
+                                <option value="30" selected>Last 30 days</option>
+                                <option value="90">Last 90 days</option>
+                            </select>
+                            <button id="refreshUsageBtn" type="button" class="rounded-lg border border-emerald-300 bg-white px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100">Refresh</button>
+                        </div>
+                    </div>
+                    <div id="usageBox" class="space-y-3">
+                        <div class="rounded-lg border border-dashed border-emerald-300 bg-white p-3 text-xs font-semibold text-slate-500">Loading usage...</div>
+                    </div>
+                </section>
                 <section class="mb-4 rounded-lg border border-violet-200 bg-violet-50/60 p-4">
                     <div class="mb-3 flex items-center justify-between gap-3">
                         <div>
@@ -1171,6 +1190,82 @@
 
         refreshFeedbackBtn.onclick = loadFeedbackResponses;
 
+        // ---- Usage panel
+        const usageBox = document.getElementById("usageBox");
+        const usageDays = document.getElementById("usageDays");
+        const refreshUsageBtn = document.getElementById("refreshUsageBtn");
+
+        async function loadUsage() {
+            refreshUsageBtn.disabled = true;
+            usageBox.innerHTML = `<div class="rounded-lg border border-dashed border-emerald-300 bg-white p-3 text-xs font-semibold text-slate-500">Loading usage...</div>`;
+            try {
+                const days = Number(usageDays.value) || 30;
+                const [stats, summaries] = await Promise.all([
+                    API.getStats(days),
+                    API.getCourseSummaries().catch(() => [])
+                ]);
+                renderUsage(stats, Array.isArray(summaries) ? summaries : []);
+            } catch (err) {
+                console.error("USAGE LOAD ERROR:", err);
+                usageBox.innerHTML = `<div class="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-700">Usage stats are not available yet (the backend update may not be deployed).</div>`;
+            } finally {
+                refreshUsageBtn.disabled = false;
+            }
+        }
+
+        function renderUsage(stats, summaries) {
+            const chapterNames = {};
+            const courseNames = {};
+            summaries.forEach(c => {
+                courseNames[c.id] = c.name || c.id;
+                (c.chapters || []).forEach(ch => { chapterNames[`${c.id}|${ch.id}`] = ch.name; });
+            });
+            const daily = stats.daily || [];
+            const maxStudents = Math.max(1, ...daily.map(d => d.students));
+            const totalAnswers = daily.reduce((a, d) => a + d.answers, 0);
+            const totalGuests = daily.reduce((a, d) => a + d.guestLoads, 0);
+            const tile = (label, value) => `<div class="rounded-lg border border-emerald-200 bg-white p-3"><div class="text-[11px] font-extrabold uppercase tracking-wide text-emerald-700">${label}</div><div class="mt-1 text-2xl font-extrabold text-slate-900">${value}</div></div>`;
+            const showEvery = Math.ceil(daily.length / 10);
+            usageBox.innerHTML = `
+                <div class="grid gap-2 sm:grid-cols-5">
+                    ${tile("Students today", stats.students.today)}
+                    ${tile("Students, 7 days", stats.students.last7)}
+                    ${tile(`Students, ${stats.days} days`, stats.students.period)}
+                    ${tile(`Answers, ${stats.days} days`, totalAnswers.toLocaleString())}
+                    ${tile(`Guest visits, ${stats.days} days`, totalGuests.toLocaleString())}
+                </div>
+                <div class="rounded-lg border border-emerald-200 bg-white p-3">
+                    <div class="mb-2 text-xs font-extrabold text-slate-700">Active students per day</div>
+                    <div class="flex h-32 items-end gap-[2px]">
+                        ${daily.map(d => `<div class="flex-1 rounded-t bg-emerald-500" style="height:${Math.max(2, Math.round(d.students / maxStudents * 100))}%" title="${esc(d.day)}: ${d.students} students, ${d.answers} answers, ${d.guestLoads} guest visits"></div>`).join("")}
+                    </div>
+                    <div class="mt-1 flex gap-[2px] text-[9px] font-semibold text-slate-400">
+                        ${daily.map((d, i) => `<div class="flex-1 overflow-visible whitespace-nowrap">${i % showEvery === 0 ? esc(d.day.slice(5)) : ""}</div>`).join("")}
+                    </div>
+                </div>
+                <div class="overflow-x-auto rounded-lg border border-emerald-200 bg-white">
+                    <table class="w-full text-left text-xs">
+                        <thead class="bg-emerald-50 text-[11px] uppercase tracking-wide text-emerald-800">
+                            <tr><th class="p-2">Course</th><th class="p-2">Students (7d)</th><th class="p-2">Students (${stats.days}d)</th><th class="p-2">Opens</th><th class="p-2">Answers</th><th class="p-2">Most opened chapters</th></tr>
+                        </thead>
+                        <tbody>
+                            ${(stats.courses || []).length ? stats.courses.map(c => `
+                                <tr class="border-t border-emerald-100 align-top">
+                                    <td class="p-2 font-bold text-slate-900">${esc(courseNames[c.courseId] || c.courseId)}</td>
+                                    <td class="p-2">${c.students7}</td>
+                                    <td class="p-2">${c.students}</td>
+                                    <td class="p-2">${c.opens}</td>
+                                    <td class="p-2">${c.answers.toLocaleString()}</td>
+                                    <td class="p-2 text-slate-600">${c.chapters.slice(0, 3).map(ch => `${esc(chapterNames[`${c.courseId}|${ch.chapterId}`] || "Unknown chapter")} (${ch.opens})`).join("<br>") || "-"}</td>
+                                </tr>`).join("") : `<tr><td colspan="6" class="p-3 text-slate-500">No activity recorded yet. Stats start counting from the day this update went live.</td></tr>`}
+                        </tbody>
+                    </table>
+                </div>`;
+        }
+
+        refreshUsageBtn.onclick = loadUsage;
+        usageDays.onchange = loadUsage;
+
         cancelEditBtn.onclick = resetForm;
         heroImageFile.addEventListener("change", async (e) => {
             const file = e.target.files?.[0];
@@ -1304,6 +1399,7 @@
             }
             await loadCourses();
             await loadFeedbackResponses();
+            loadUsage();
         } catch (err) {
             console.error("ADMIN API ERROR:", err);
             status.textContent = "Failed to load courses.";

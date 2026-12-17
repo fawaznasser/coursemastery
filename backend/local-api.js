@@ -101,7 +101,7 @@ async function main() {
             const feedbackItemMatch = pathname.match(/^\/feedback\/([^/]+)$/);
 
             let handler;
-            if (pathname === "/courses" || pathname === "/settings" || pathname === "/uploads" || pathname === "/feedback" || pathname === "/guest/questions" || feedbackItemMatch || courseMatch || courseChaptersMatch || courseChapterItemMatch) {
+            if (pathname === "/courses" || pathname === "/settings" || pathname === "/uploads" || pathname === "/activity" || pathname === "/stats" || pathname === "/feedback" || pathname === "/guest/questions" || feedbackItemMatch || courseMatch || courseChaptersMatch || courseChapterItemMatch) {
                 handler = coursesHandler;
             } else if (progressMatch) {
                 handler = progressHandler;

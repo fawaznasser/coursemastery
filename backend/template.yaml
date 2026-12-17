@@ -193,6 +193,20 @@ Resources:
             Method: POST
             Auth:
               Authorizer: CognitoAuthorizer
+        ActivityApi:
+          Type: Api
+          Properties:
+            Path: /activity
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
+        StatsApi:
+          Type: Api
+          Properties:
+            Path: /stats
+            Method: GET
+            Auth:
+              Authorizer: CognitoAuthorizer
 
   ProgressFn:
     Type: AWS::Serverless::Function

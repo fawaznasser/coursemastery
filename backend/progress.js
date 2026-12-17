@@ -26,13 +26,26 @@ function cors() {
 // Checklist items a student marked as known, per lesson chapter.
 const MAX_LESSON_CHECKS = 500;
 const MAX_LESSON_CHAPTERS = 200;
+// Questions a student got wrong and has not yet answered correctly, per chapter.
+const MAX_MISTAKES_PER_CHAPTER = 400;
+const MAX_MISTAKE_CHAPTERS = 80;
 
 function validateProgress(body) {
     const hasProgress = body.completed !== undefined || body.progressPct !== undefined;
     const hasActiveChapter = body.activeChapterId !== undefined;
     const hasLessonChecks = body.lessonChecks !== undefined;
+    const hasMistakes = body.mistakes !== undefined;
 
-    if (!hasProgress && !hasActiveChapter && !hasLessonChecks) return "No progress update provided";
+    if (!hasProgress && !hasActiveChapter && !hasLessonChecks && !hasMistakes) return "No progress update provided";
+    if (hasMistakes) {
+        const m = body.mistakes;
+        if (!m || typeof m !== "object") return "Invalid mistakes";
+        if (typeof m.chapterId !== "string" || !m.chapterId.trim() || m.chapterId.length > 200) return "Invalid mistakes chapterId";
+        if (!Array.isArray(m.keys) || m.keys.length > MAX_MISTAKES_PER_CHAPTER
+            || m.keys.some((k) => typeof k !== "string" || !k || k.length > 32)) {
+            return "Invalid mistakes list";
+        }
+    }
     if (hasLessonChecks) {
         const checks = body.lessonChecks;
         if (!checks || typeof checks !== "object") return "Invalid lessonChecks";
@@ -162,6 +175,21 @@ exports.handler = async (event) => {
                 };
             }
             progress.lessonChecks = next;
+        }
+
+        if (body.mistakes !== undefined) {
+            const chapterId = body.mistakes.chapterId.trim();
+            const next = { ...(progress.mistakes || {}) };
+            const keys = [...new Set(body.mistakes.keys)];
+            if (keys.length) next[chapterId] = keys; else delete next[chapterId];
+            if (Object.keys(next).length > MAX_MISTAKE_CHAPTERS) {
+                return {
+                    statusCode: 400,
+                    headers: { ...cors(), "Content-Type": "application/json" },
+                    body: JSON.stringify({ message: "Too many chapters with mistakes" })
+                };
+            }
+            progress.mistakes = next;
         }
 
         await db.send(new PutCommand({ TableName: TABLE, Item: progress }));

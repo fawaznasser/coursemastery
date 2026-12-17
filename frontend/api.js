@@ -54,8 +54,27 @@ async function uploadMedia(file) {
     return target.url;
 }
 
+// Usage stats ping. Fire-and-forget: never throws and never blocks studying.
+// keepalive lets it finish even while the page is closing.
+function logActivity(activity) {
+    const token = localStorage.getItem("idToken");
+    if (!token) return;
+    try {
+        fetch(API_BASE + "/activity", {
+            method: "POST",
+            keepalive: true,
+            headers: { "Authorization": `Bearer ${token}`, "Content-Type": "application/json" },
+            body: JSON.stringify(activity)
+        }).catch(() => {});
+    } catch {
+        // ignore
+    }
+}
+
 export const API = {
     uploadMedia,
+    logActivity,
+    getStats: (days = 30) => request(`/stats?days=${encodeURIComponent(days)}`),
     getGuestQuestions: () => publicRequest("/guest/questions"),
     submitFeedback: (feedback) => publicRequest("/feedback", "POST", feedback),
     getFeedback: () => request("/feedback"),
