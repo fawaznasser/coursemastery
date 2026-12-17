@@ -556,7 +556,7 @@
                                 <textarea data-mcq-question="${esc(ch.id)}" class="field w-full rounded border border-slate-200 px-2 py-1.5 text-xs" rows="2" placeholder="Question (Markdown, $LaTeX$ and images allowed)">${esc(ch.ui.mcqDraft.question)}</textarea>
                                 <div class="grid gap-2 sm:grid-cols-2">
                                     ${ch.ui.mcqDraft.options.map((opt, i) => `
-                                        <input data-mcq-option="${esc(ch.id)}:${i}" class="field rounded border border-slate-200 px-2 py-1.5 text-xs" placeholder="Option ${i + 1}" value="${esc(opt)}" />
+                                        <input data-mcq-option="${esc(ch.id)}:${i}" class="field rounded border border-slate-200 px-2 py-1.5 text-xs" placeholder="Option ${i + 1} ($LaTeX$ ok)" value="${esc(opt)}" />
                                     `).join("")}
                                 </div>
                                 <div class="grid gap-2 sm:grid-cols-2">
@@ -569,9 +569,12 @@
                                         <option value="hard" ${ch.ui.mcqDraft.difficulty === "hard" ? "selected" : ""}>Hard</option>
                                     </select>
                                 </div>
-                                <textarea data-mcq-explanation="${esc(ch.id)}" class="field w-full rounded border border-slate-200 px-2 py-2 text-xs" rows="3" placeholder="Explain why the correct answer is correct">${esc(ch.ui.mcqDraft.explanation || "")}</textarea>
+                                <textarea data-mcq-explanation="${esc(ch.id)}" class="field w-full rounded border border-slate-200 px-2 py-2 text-xs" rows="3" placeholder="Explain why the correct answer is correct (Markdown, $LaTeX$, images and videos allowed)">${esc(ch.ui.mcqDraft.explanation || "")}</textarea>
+                                <div data-mcq-preview="${esc(ch.id)}" class="hidden rounded border border-blue-200 bg-white p-3 text-sm"></div>
                                 <div class="flex flex-wrap gap-2">
                                     <button type="button" data-save-mcq="${esc(ch.id)}" class="rounded border border-blue-700 bg-blue-600 px-2 py-1 text-xs font-bold text-white hover:bg-blue-700">${ch.ui.editingMcqIndex === null ? "Save MCQ" : "Update MCQ"}</button>
+                                    <button type="button" data-preview-mcq="${esc(ch.id)}" class="rounded border border-blue-300 bg-white px-2 py-1 text-xs font-bold text-blue-800 hover:bg-blue-50">Preview</button>
+                                    <button type="button" class="rounded border border-emerald-700 bg-white px-2 py-1 text-xs font-bold text-emerald-800 hover:bg-emerald-50" data-upload-media="${esc(ch.id)}">Upload Image/GIF/Video</button>
                                     ${ch.ui.editingMcqIndex === null ? "" : `<button type="button" data-cancel-edit-mcq="${esc(ch.id)}" class="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50">Cancel Edit</button>`}
                                 </div>
                             </div>
@@ -583,7 +586,12 @@
                             <div class="space-y-2">
                                 <input data-flip-front="${esc(ch.id)}" class="field w-full rounded border border-slate-200 px-2 py-1.5 text-xs" placeholder="Front text" value="${esc(ch.ui.flipDraft.front)}" />
                                 <textarea data-flip-back="${esc(ch.id)}" class="field w-full rounded border border-slate-200 px-2 py-1.5 text-xs" rows="2" placeholder="Back text">${esc(ch.ui.flipDraft.back)}</textarea>
-                                <button type="button" data-save-flip="${esc(ch.id)}" class="rounded border border-slate-700 bg-slate-700 px-2 py-1 text-xs font-bold text-white hover:bg-slate-800">Save Flip Card</button>
+                                <div data-flip-preview="${esc(ch.id)}" class="hidden rounded border border-slate-200 bg-white p-3 text-sm"></div>
+                                <div class="flex flex-wrap gap-2">
+                                    <button type="button" data-save-flip="${esc(ch.id)}" class="rounded border border-slate-700 bg-slate-700 px-2 py-1 text-xs font-bold text-white hover:bg-slate-800">Save Flip Card</button>
+                                    <button type="button" data-preview-flip="${esc(ch.id)}" class="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50">Preview</button>
+                                    <button type="button" class="rounded border border-emerald-700 bg-white px-2 py-1 text-xs font-bold text-emerald-800 hover:bg-emerald-50" data-upload-media="${esc(ch.id)}">Upload Image/GIF/Video</button>
+                                </div>
                             </div>
                         </div>
                     ` : ""}
@@ -632,6 +640,36 @@
                     ch.ui.previewLesson = !ch.ui.previewLesson;
                     ch.ui.showLesson = true;
                     renderChapters();
+                };
+            });
+            chaptersBox.querySelectorAll("[data-preview-mcq]").forEach(btn => {
+                btn.onclick = async () => {
+                    const id = btn.getAttribute("data-preview-mcq");
+                    const box = [...chaptersBox.querySelectorAll("[data-mcq-preview]")].find(n => n.getAttribute("data-mcq-preview") === id);
+                    if (!box) return;
+                    await ensureRichText();
+                    const val = (sel) => [...chaptersBox.querySelectorAll(sel)];
+                    const question = val("[data-mcq-question]").find(n => n.getAttribute("data-mcq-question") === id)?.value || "";
+                    const explanation = val("[data-mcq-explanation]").find(n => n.getAttribute("data-mcq-explanation") === id)?.value || "";
+                    const options = val("[data-mcq-option]").filter(n => (n.getAttribute("data-mcq-option") || "").startsWith(id + ":")).map(n => n.value);
+                    const answer = Number(val("[data-mcq-answer]").find(n => n.getAttribute("data-mcq-answer") === id)?.value ?? 0);
+                    box.innerHTML = `
+                        <div class="rich-text font-bold text-slate-900">${richModule.renderRich(question || "*No question yet.*")}</div>
+                        <ol class="mt-2 space-y-1">${options.map((o, i) => `<li class="rounded border px-2 py-1 ${i === answer ? "border-emerald-300 bg-emerald-50" : "border-slate-200"}"><span class="rich-text">${richModule.renderRich(o || "", { inline: true })}</span></li>`).join("")}</ol>
+                        ${explanation ? `<div class="rich-text mt-2 text-slate-700">${richModule.renderRich(explanation)}</div>` : ""}`;
+                    box.classList.remove("hidden");
+                };
+            });
+            chaptersBox.querySelectorAll("[data-preview-flip]").forEach(btn => {
+                btn.onclick = async () => {
+                    const id = btn.getAttribute("data-preview-flip");
+                    const box = [...chaptersBox.querySelectorAll("[data-flip-preview]")].find(n => n.getAttribute("data-flip-preview") === id);
+                    if (!box) return;
+                    await ensureRichText();
+                    const front = [...chaptersBox.querySelectorAll("[data-flip-front]")].find(n => n.getAttribute("data-flip-front") === id)?.value || "";
+                    const back = [...chaptersBox.querySelectorAll("[data-flip-back]")].find(n => n.getAttribute("data-flip-back") === id)?.value || "";
+                    box.innerHTML = `<div class="rich-text font-bold">${richModule.renderRich(front || "*Front*")}</div><hr class="my-2"><div class="rich-text">${richModule.renderRich(back || "*Back*")}</div>`;
+                    box.classList.remove("hidden");
                 };
             });
             chaptersBox.querySelectorAll("[data-lesson-preview]").forEach(el => {
