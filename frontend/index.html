@@ -116,6 +116,7 @@
         .rich-text th, .rich-text td { border: 1px solid #cbd5e1; padding: 0.3rem 0.6rem; text-align: left; }
         .rich-text th { background: #f1f5f9; font-weight: 800; }
         .rich-text img { max-width: 100%; height: auto; border-radius: 0.5rem; margin: 0.4rem 0; }
+        .rich-text video.rich-video { display: block; width: 100%; max-width: 720px; max-height: 70vh; border-radius: 0.5rem; margin: 0.4rem 0; background: #000; }
         .rich-text .katex-display { overflow-x: auto; overflow-y: hidden; padding: 0.2rem 0; }
         .rich-text hr { border-color: #e2e8f0; }
         .rich-inline .katex { font-size: 1.05em; }
@@ -325,7 +326,7 @@
         async function ensureRichText() {
             if (richModule) return;
             try {
-                richModule = await import("./vendor/rich-text.js?v=RICH4");
+                richModule = await import("./vendor/rich-text.js?v=RICH5");
             } catch (err) {
                 console.error("RICH TEXT LOAD ERROR:", err);
             }

@@ -19,7 +19,7 @@ cp node_modules/katex/dist/katex.min.css <repo>/frontend/vendor/katex/
 cp node_modules/katex/dist/fonts/*.woff2 <repo>/frontend/vendor/katex/fonts/
 ```
 
-Then bump `?v=RICH4` where the pages import it.
+Then bump `?v=RICH5` where the pages import it.
 
 ## Writing content
 
@@ -27,4 +27,5 @@ Then bump `?v=RICH4` where the pages import it.
 - Math: `$inline$`, `$$display$$`, `\(inline\)`, `\[display\]`. A plain price such
   as `$50` stays text; write `\$` to force a literal dollar sign.
 - Images and GIFs: `![description](https://...)`. In the admin page, "Upload
-  Image/GIF" uploads the file and inserts this for you.
+  Image/GIF/Video" uploads the file and inserts this for you. Links ending in
+  .mp4 or .webm show as a video player with sound.

@@ -129,6 +129,9 @@ test("upload requests are limited to small image types and get presigned URLs", 
     assert.equal(validateUploadRequest({ contentType: "image/gif", size: 1000 }), null);
     assert.match(validateUploadRequest({ contentType: "image/svg+xml", size: 1000 }), /Only PNG/);
     assert.match(validateUploadRequest({ contentType: "image/png", size: 99 * 1024 * 1024 }), /or smaller/);
+    assert.equal(validateUploadRequest({ contentType: "video/mp4", size: 60 * 1024 * 1024 }), null);
+    assert.match(validateUploadRequest({ contentType: "video/webm", size: 150 * 1024 * 1024 }), /Videos must be/);
+    assert.match(validateUploadRequest({ contentType: "video/quicktime", size: 1000 }), /MP4 and WebM/);
     const out = await createUploadUrl({ contentType: "image/gif", size: 1000 }, {
         bucket: "b", region: "eu-central-1", credentials: { accessKeyId: "AKIDEXAMPLE", secretAccessKey: "secret" }
     });

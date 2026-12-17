@@ -1,4 +1,4 @@
-// Image and GIF uploads for lessons, questions and explanations.
+// Image, GIF and video uploads for lessons, questions and explanations.
 //
 // The admin page asks POST /uploads for a short-lived presigned S3 PUT URL,
 // uploads the file straight to S3 from the browser (so large GIFs never pass
@@ -16,17 +16,22 @@ const MEDIA_TYPES = {
     "image/png": "png",
     "image/jpeg": "jpg",
     "image/gif": "gif",
-    "image/webp": "webp"
+    "image/webp": "webp",
+    "video/mp4": "mp4",
+    "video/webm": "webm"
 };
 const MAX_UPLOAD_BYTES = Number(process.env.MAX_UPLOAD_BYTES || 15 * 1024 * 1024);
+const MAX_VIDEO_BYTES = Number(process.env.MAX_VIDEO_BYTES || 100 * 1024 * 1024);
 const UPLOAD_URL_SECONDS = 600;
 
 function validateUploadRequest(body) {
     if (!body || typeof body !== "object") return "Invalid upload request";
-    if (!MEDIA_TYPES[body.contentType]) return "Only PNG, JPEG, GIF and WebP images can be uploaded";
+    if (!MEDIA_TYPES[body.contentType]) return "Only PNG, JPEG, GIF and WebP images or MP4 and WebM videos can be uploaded";
     const size = Number(body.size);
     if (!Number.isFinite(size) || size <= 0) return "File size is required";
-    if (size > MAX_UPLOAD_BYTES) return `Files must be ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} MB or smaller`;
+    const isVideo = body.contentType.startsWith("video/");
+    const limit = isVideo ? MAX_VIDEO_BYTES : MAX_UPLOAD_BYTES;
+    if (size > limit) return `${isVideo ? "Videos" : "Images"} must be ${Math.round(limit / 1024 / 1024)} MB or smaller`;
     return null;
 }
 
@@ -78,4 +83,4 @@ async function createUploadUrl(body, options = {}) {
     };
 }
 
-module.exports = { createUploadUrl, validateUploadRequest, MEDIA_TYPES, MAX_UPLOAD_BYTES };
+module.exports = { createUploadUrl, validateUploadRequest, MEDIA_TYPES, MAX_UPLOAD_BYTES, MAX_VIDEO_BYTES };

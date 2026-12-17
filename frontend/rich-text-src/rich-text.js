@@ -2,6 +2,7 @@
 //   - Markdown (headings, lists, tables, bold, code, links)
 //   - LaTeX math: $inline$, $$display$$, \(inline\), \[display\]  (KaTeX)
 //   - Images and GIFs: ![description](https://...)
+//   - Videos with sound (.mp4 / .webm): same syntax, shown as a player
 // Everything passes through DOMPurify, so pasted HTML can't run scripts.
 // Built into ../vendor/rich-text.js by `npm run build:rich` (esbuild).
 import { marked } from "marked";
@@ -15,6 +16,14 @@ marked.use({
     renderer: {
         checkbox({ checked }) {
             return `<span class="task-box" data-task="${checked ? 1 : 0}"></span>`;
+        },
+        // ![description](https://.../clip.mp4) shows a video player with sound.
+        image({ href, title, text }) {
+            if (/^https:\/\/[^\s"'<>]+\.(mp4|webm)(\?[^\s"'<>]*)?$/i.test(href || "")) {
+                const label = String(text || "Video").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+                return `<video class="rich-video" controls preload="metadata" playsinline src="${href}" aria-label="${label}"></video>`;
+            }
+            return false;
         }
     }
 });
@@ -70,7 +79,9 @@ DOMPurify.addHook("afterSanitizeAttributes", node => {
 
 const PURIFY_OPTIONS = {
     USE_PROFILES: { html: true, svg: true, mathMl: true },
-    ADD_ATTR: ["target", "loading", "decoding"],
+    ADD_TAGS: ["video"],
+    FORBID_ATTR: ["autoplay"],
+    ADD_ATTR: ["target", "loading", "decoding", "controls", "preload", "playsinline"],
     FORBID_TAGS: ["style", "iframe", "form", "input", "button"]
 };
 

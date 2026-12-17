@@ -102,6 +102,7 @@
         .rich-text th, .rich-text td { border: 1px solid #cbd5e1; padding: 0.3rem 0.6rem; text-align: left; }
         .rich-text th { background: #f1f5f9; font-weight: 800; }
         .rich-text img { max-width: 100%; height: auto; border-radius: 0.5rem; margin: 0.4rem 0; }
+        .rich-text video.rich-video { display: block; width: 100%; max-width: 720px; max-height: 70vh; border-radius: 0.5rem; margin: 0.4rem 0; background: #000; }
         .rich-text .katex-display { overflow-x: auto; overflow-y: hidden; padding: 0.2rem 0; }
         .rich-text hr { border-color: #e2e8f0; }
         .rich-inline .katex { font-size: 1.05em; }
@@ -436,7 +437,7 @@
         let richModule = null;
         async function ensureRichText() {
             if (richModule) return;
-            richModule = await import("./vendor/rich-text.js?v=RICH4");
+            richModule = await import("./vendor/rich-text.js?v=RICH5");
         }
 
         function updateLessonPreview(chapterId) {
@@ -483,7 +484,7 @@
         function pickAndUploadMedia(chapterId, button) {
             const picker = document.createElement("input");
             picker.type = "file";
-            picker.accept = "image/png,image/jpeg,image/gif,image/webp";
+            picker.accept = "image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm";
             picker.onchange = async () => {
                 const file = picker.files?.[0];
                 if (!file) return;
@@ -545,7 +546,7 @@
                         <button type="button" class="rounded border border-cyan-700 bg-cyan-600 px-2 py-1 text-xs font-bold text-white hover:bg-cyan-700" data-save-ch="${esc(ch.id)}">Save Chapter</button>
                         <button type="button" class="rounded border border-blue-700 bg-blue-600 px-2 py-1 text-xs font-bold text-white hover:bg-blue-700" data-toggle-mcq="${esc(ch.id)}">${ch.ui.showMcqEditor ? "Close MCQ" : "Add MCQ"}</button>
                         <button type="button" class="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50" data-toggle-flip="${esc(ch.id)}">${ch.ui.showFlipEditor ? "Close Flip" : "Add Flip Card"}</button>
-                        <button type="button" class="rounded border border-emerald-700 bg-white px-2 py-1 text-xs font-bold text-emerald-800 hover:bg-emerald-50" data-upload-media="${esc(ch.id)}">Upload Image/GIF</button>
+                        <button type="button" class="rounded border border-emerald-700 bg-white px-2 py-1 text-xs font-bold text-emerald-800 hover:bg-emerald-50" data-upload-media="${esc(ch.id)}">Upload Image/GIF/Video</button>
                         <button type="button" class="rounded border border-rose-700 bg-rose-600 px-2 py-1 text-xs font-bold text-white hover:bg-rose-700" data-del-ch="${esc(ch.id)}">Delete Chapter</button>
                     </div>
                     ${ch.ui.showMcqEditor ? `
