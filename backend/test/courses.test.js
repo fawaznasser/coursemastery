@@ -171,3 +171,10 @@ test("progress accepts lesson checklist updates on their own", () => {
     assert.match(validateProgress({ lessonChecks: { chapterId: "c1", known: [5] } }), /known/);
     assert.match(validateProgress({}), /No progress update/);
 });
+
+test("course ids in the path are decoded", () => {
+    const { pathCourseId } = require("../courses.js")._test;
+    assert.equal(pathCourseId({ pathParameters: { id: "Stat%20230" } }), "Stat 230");
+    assert.equal(pathCourseId({ pathParameters: { id: "Stat 230" } }), "Stat 230");
+    assert.equal(pathCourseId({ pathParameters: { id: "100%" } }), "100%");
+});

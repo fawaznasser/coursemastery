@@ -477,6 +477,18 @@ function wantsSummary(event) {
     return new URLSearchParams(query).has("summary");
 }
 
+// API Gateway can hand over path parameters still URL-encoded ("Stat%20230"),
+// which made PUT/DELETE on course ids with spaces miss the real course.
+function pathCourseId(event) {
+    const raw = event.pathParameters?.id || event.pathParameters?.courseId;
+    if (typeof raw !== "string") return raw;
+    try {
+        return decodeURIComponent(raw);
+    } catch {
+        return raw;
+    }
+}
+
 function isCourseItem(item) {
     return item?.id !== SETTINGS_ID
         && item?.id !== CONTENT_VERSION_ID
@@ -1062,7 +1074,7 @@ async function handleRequest(event) {
         }
 
         if (event.httpMethod === "DELETE") {
-            const courseId = event.pathParameters?.id || event.pathParameters?.courseId;
+            const courseId = pathCourseId(event);
             if (!courseId || !String(courseId).trim()) {
                 return {
                     statusCode: 400,
@@ -1087,7 +1099,7 @@ async function handleRequest(event) {
 
         const body = JSON.parse(event.body || "{}");
         if (event.httpMethod === "PUT") {
-            const courseId = event.pathParameters?.id || event.pathParameters?.courseId;
+            const courseId = pathCourseId(event);
             if (!courseId || !String(courseId).trim()) {
                 return {
                     statusCode: 400,
@@ -1148,6 +1160,7 @@ async function handleRequest(event) {
 }
 
 exports._test = {
+    pathCourseId,
     getGuestQuestionSample,
     normalizeFeedback,
     normalizeFeedbackSubmission,
