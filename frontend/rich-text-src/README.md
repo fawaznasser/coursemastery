@@ -19,7 +19,7 @@ cp node_modules/katex/dist/katex.min.css <repo>/frontend/vendor/katex/
 cp node_modules/katex/dist/fonts/*.woff2 <repo>/frontend/vendor/katex/fonts/
 ```
 
-Then bump `?v=RICH3` where the pages import it.
+Then bump `?v=RICH4` where the pages import it.
 
 ## Writing content
 

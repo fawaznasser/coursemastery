@@ -23,11 +23,27 @@ function cors() {
     };
 }
 
+// Checklist items a student marked as known, per lesson chapter.
+const MAX_LESSON_CHECKS = 500;
+const MAX_LESSON_CHAPTERS = 200;
+
 function validateProgress(body) {
     const hasProgress = body.completed !== undefined || body.progressPct !== undefined;
     const hasActiveChapter = body.activeChapterId !== undefined;
+    const hasLessonChecks = body.lessonChecks !== undefined;
 
-    if (!hasProgress && !hasActiveChapter) return "No progress update provided";
+    if (!hasProgress && !hasActiveChapter && !hasLessonChecks) return "No progress update provided";
+    if (hasLessonChecks) {
+        const checks = body.lessonChecks;
+        if (!checks || typeof checks !== "object") return "Invalid lessonChecks";
+        if (typeof checks.chapterId !== "string" || !checks.chapterId.trim() || checks.chapterId.length > 200) {
+            return "Invalid lessonChecks chapterId";
+        }
+        if (!Array.isArray(checks.known) || checks.known.length > MAX_LESSON_CHECKS
+            || checks.known.some((k) => typeof k !== "string" || !k || k.length > 32)) {
+            return "Invalid lessonChecks known list";
+        }
+    }
     if (hasProgress) {
         if (typeof body.completed !== "boolean") return "Invalid completed";
         if (typeof body.progressPct !== "number") return "Invalid progressPct";
@@ -133,6 +149,19 @@ exports.handler = async (event) => {
             } else {
                 Object.assign(progress, details);
             }
+        }
+
+        if (body.lessonChecks !== undefined) {
+            const chapterId = body.lessonChecks.chapterId.trim();
+            const next = { ...(progress.lessonChecks || {}), [chapterId]: [...new Set(body.lessonChecks.known)] };
+            if (Object.keys(next).length > MAX_LESSON_CHAPTERS) {
+                return {
+                    statusCode: 400,
+                    headers: { ...cors(), "Content-Type": "application/json" },
+                    body: JSON.stringify({ message: "Too many lesson checklists" })
+                };
+            }
+            progress.lessonChecks = next;
         }
 
         await db.send(new PutCommand({ TableName: TABLE, Item: progress }));

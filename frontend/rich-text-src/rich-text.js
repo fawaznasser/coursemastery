@@ -9,6 +9,15 @@ import DOMPurify from "dompurify";
 import katex from "katex";
 
 marked.setOptions({ gfm: true, breaks: true });
+// "- [ ] item" checklists: a placeholder the lesson page turns into a real,
+// saveable checkbox (form inputs are not allowed through the sanitizer).
+marked.use({
+    renderer: {
+        checkbox({ checked }) {
+            return `<span class="task-box" data-task="${checked ? 1 : 0}"></span>`;
+        }
+    }
+});
 
 const MATH_PATTERNS = [
     { re: /\$\$([\s\S]+?)\$\$/g, display: true },

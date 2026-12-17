@@ -120,6 +120,13 @@
         .rich-text hr { border-color: #e2e8f0; }
         .rich-inline .katex { font-size: 1.05em; }
         .lesson-body { font-size: 0.95rem; line-height: 1.7; color: #334155; }
+        .rich-text li:has(> .task-box), .rich-text li:has(> label.task-item) { list-style: none; margin-left: -1.4em; }
+        .rich-text .task-box::before { content: "\2610"; margin-right: 0.35em; }
+        .rich-text label.task-item { display: flex; gap: 0.55em; align-items: flex-start; cursor: pointer; padding: 0.2rem 0.4rem; border-radius: 0.4rem; }
+        .rich-text label.task-item:hover { background: #f0fdf4; }
+        .rich-text label.task-item input { margin-top: 0.4em; width: 1.05rem; height: 1.05rem; accent-color: #059669; flex-shrink: 0; cursor: pointer; }
+        .rich-text label.task-item.is-known > span { color: #047857; }
+        .task-summary { margin-top: 0.5rem; display: inline-block; font-size: 0.8rem; font-weight: 800; color: #047857; background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 999px; padding: 0.15rem 0.7rem; }
     </style>
     <link rel="stylesheet" href="./vendor/katex/katex.min.css" />
 </head>
@@ -318,7 +325,7 @@
         async function ensureRichText() {
             if (richModule) return;
             try {
-                richModule = await import("./vendor/rich-text.js?v=RICH3");
+                richModule = await import("./vendor/rich-text.js?v=RICH4");
             } catch (err) {
                 console.error("RICH TEXT LOAD ERROR:", err);
             }
@@ -1034,7 +1041,101 @@
             return "bg-rose-100 text-rose-800 border-rose-300";
         }
 
+        // ---- Lesson checklists: "- [ ] item" lines become checkboxes the
+        // student ticks for what they know. Saved in this browser and, when
+        // signed in, with their course progress so it follows them.
+        function lessonCheckKey(text) {
+            let h = 0x811c9dc5;
+            for (const ch of String(text).replace(/\s+/g, " ").trim()) {
+                h ^= ch.codePointAt(0);
+                h = Math.imul(h, 0x01000193) >>> 0;
+            }
+            return h.toString(36);
+        }
+
+        function lessonChecksStorageKey(chapterKey) {
+            return `cm-lesson-checks:${selectedCourse?.id}:${chapterKey}`;
+        }
+
+        function loadLessonChecks(chapterKey) {
+            const fromServer = progressRecord?.lessonChecks?.[chapterKey];
+            if (Array.isArray(fromServer)) return new Set(fromServer);
+            try {
+                const local = JSON.parse(localStorage.getItem(lessonChecksStorageKey(chapterKey)) || "[]");
+                return new Set(Array.isArray(local) ? local : []);
+            } catch {
+                return new Set();
+            }
+        }
+
+        let lessonCheckTimer = null;
+        function saveLessonChecks(chapterKey, known) {
+            const list = [...known];
+            try { localStorage.setItem(lessonChecksStorageKey(chapterKey), JSON.stringify(list)); } catch {}
+            if (progressRecord) {
+                progressRecord.lessonChecks = { ...(progressRecord.lessonChecks || {}), [chapterKey]: list };
+            }
+            if (guestMode || !selectedCourse) return;
+            clearTimeout(lessonCheckTimer);
+            const courseId = selectedCourse.id;
+            lessonCheckTimer = setTimeout(async () => {
+                try {
+                    const saved = await API.saveProgress(courseId, { lessonChecks: { chapterId: chapterKey, known: list } });
+                    if (saved && selectedCourse?.id === courseId) progressRecord = saved;
+                } catch (err) {
+                    console.warn("Checklist saved in this browser only:", err);
+                }
+            }, 700);
+        }
+
+        function hydrateLessonChecks() {
+            const body = selectedBox.querySelector("[data-lesson-for]");
+            if (!body) return;
+            const chapterKey = body.getAttribute("data-lesson-for");
+            const known = loadLessonChecks(chapterKey);
+            const lists = new Set();
+            body.querySelectorAll("li > .task-box").forEach((box) => {
+                const li = box.parentElement;
+                box.remove();
+                const key = lessonCheckKey(li.textContent);
+                const label = document.createElement("label");
+                label.className = "task-item";
+                const input = document.createElement("input");
+                input.type = "checkbox";
+                input.checked = known.has(key);
+                const text = document.createElement("span");
+                while (li.firstChild) text.appendChild(li.firstChild);
+                label.append(input, text);
+                label.classList.toggle("is-known", input.checked);
+                li.appendChild(label);
+                lists.add(li.parentElement);
+                input.addEventListener("change", () => {
+                    if (input.checked) known.add(key); else known.delete(key);
+                    label.classList.toggle("is-known", input.checked);
+                    updateSummaries();
+                    saveLessonChecks(chapterKey, known);
+                });
+            });
+            function updateSummaries() {
+                lists.forEach((list) => {
+                    const boxes = list.querySelectorAll(":scope > li > label.task-item > input");
+                    const done = [...boxes].filter((b) => b.checked).length;
+                    list._summary.textContent = done === boxes.length
+                        ? `All ${boxes.length} marked as known`
+                        : `${done} of ${boxes.length} marked as known`;
+                });
+            }
+            lists.forEach((list) => {
+                const summary = document.createElement("div");
+                summary.className = "task-summary";
+                list._summary = summary;
+                list.after(summary);
+            });
+            updateSummaries();
+        }
+
         function wireActions() {
+            hydrateLessonChecks();
             const chapterSelect = selectedBox.querySelector("[data-chapter-select]");
             if (chapterSelect) {
                 chapterSelect.onchange = async () => {
@@ -1132,7 +1233,7 @@
                     <div class="text-[11px] font-extrabold uppercase tracking-[0.18em] text-emerald-700">Lesson</div>
                     <h3 class="mb-4 text-xl font-extrabold text-slate-950">${esc(chapter?.name || "Chapter")}</h3>
                     ${lesson.trim()
-                        ? richBlock(lesson, "lesson-body")
+                        ? `<div data-lesson-for="${esc(selectedChapterId)}">${richBlock(lesson, "lesson-body")}</div>`
                         : `<div class="rounded-lg border border-dashed border-emerald-300 bg-emerald-50/60 p-4 text-sm font-medium text-slate-600">No lesson has been added to this chapter yet.</div>`}
                 </section>
             `;

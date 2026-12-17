@@ -46,7 +46,9 @@ async function createUploadUrl(body, options = {}) {
         protocol: "https:",
         hostname,
         path: `/${key}`,
-        headers: { host: hostname, "content-type": body.contentType }
+        // S3 presigned URLs are checked against an UNSIGNED-PAYLOAD body hash.
+        // Without this the signer hashes an empty body and S3 answers 403.
+        headers: { host: hostname, "content-type": body.contentType, "x-amz-content-sha256": "UNSIGNED-PAYLOAD" }
     });
     const signer = new SignatureV4({
         service: "s3",
@@ -61,7 +63,10 @@ async function createUploadUrl(body, options = {}) {
     });
     const signed = await signer.presign(request, {
         expiresIn: UPLOAD_URL_SECONDS,
-        signableHeaders: new Set(["content-type"])
+        signableHeaders: new Set(["content-type"]),
+        unsignableHeaders: new Set(["x-amz-content-sha256"]),
+        unhoistableHeaders: new Set(["x-amz-content-sha256"]),
+        ...(options.signingDate ? { signingDate: options.signingDate } : {})
     });
     const query = new URLSearchParams(signed.query).toString();
     return {

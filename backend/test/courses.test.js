@@ -137,3 +137,34 @@ test("upload requests are limited to small image types and get presigned URLs", 
     assert.match(out.uploadUrl, /X-Amz-Signature=/);
     assert.match(out.uploadUrl, /X-Amz-SignedHeaders=content-type%3Bhost|X-Amz-SignedHeaders=content-type;host/);
 });
+
+test("upload URL signature uses S3's UNSIGNED-PAYLOAD rule", async () => {
+    // Expected value computed independently from the AWS SigV4 query-auth spec.
+    const crypto = require("node:crypto");
+    const { createUploadUrl } = require("../media.js");
+    const out = await createUploadUrl({ contentType: "image/gif", size: 1000 }, {
+        bucket: "bkt", region: "eu-central-1",
+        credentials: { accessKeyId: "AKID", secretAccessKey: "SECRET" },
+        signingDate: new Date("2026-12-17T00:00:00Z")
+    });
+    const url = new URL(out.uploadUrl);
+    assert.equal(url.searchParams.get("X-Amz-Content-Sha256"), null);
+    const q = [...url.searchParams.entries()].filter(([k]) => k !== "X-Amz-Signature")
+        .sort(([a], [b]) => (a < b ? -1 : 1))
+        .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join("&");
+    const canonical = ["PUT", url.pathname, q,
+        `content-type:image/gif\nhost:${url.host}\n`, "content-type;host", "UNSIGNED-PAYLOAD"].join("\n");
+    const sts = ["AWS4-HMAC-SHA256", "20261217T000000Z", "20261217/eu-central-1/s3/aws4_request",
+        crypto.createHash("sha256").update(canonical).digest("hex")].join("\n");
+    const h = (k, m) => crypto.createHmac("sha256", k).update(m).digest();
+    const key = h(h(h(h("AWS4SECRET", "20261217"), "eu-central-1"), "s3"), "aws4_request");
+    assert.equal(url.searchParams.get("X-Amz-Signature"), crypto.createHmac("sha256", key).update(sts).digest("hex"));
+});
+
+test("progress accepts lesson checklist updates on their own", () => {
+    const { validateProgress } = require("../progress.js")._test;
+    assert.equal(validateProgress({ lessonChecks: { chapterId: "c1", known: ["abc", "def"] } }), null);
+    assert.match(validateProgress({ lessonChecks: { chapterId: "", known: [] } }), /chapterId/);
+    assert.match(validateProgress({ lessonChecks: { chapterId: "c1", known: [5] } }), /known/);
+    assert.match(validateProgress({}), /No progress update/);
+});
