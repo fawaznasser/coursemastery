@@ -356,8 +356,6 @@
                 .replace(/!\[[^\]]*\]\([^)]*\)/g, "[image]")
                 .replace(/\$\$?([^$]+)\$\$?/g, "$1");
         }
-        let flipCardIndex = 0;
-        let flipCardRevealed = false;
         let answerFeedback = null;
         let feedbackSettings = null;
         let selectedFeedbackRating = 0;
@@ -659,17 +657,126 @@
         }
 
         function flattenFlipCards(course) {
-            const chapters = scopedChapters(course);
-            return chapters.flatMap((chapter, chapterIndex) => {
-                const chapterName = chapter?.name || `Chapter ${chapterIndex + 1}`;
-                const flips = Array.isArray(chapter?.flips) ? chapter.flips : [];
-                return flips.map((flip, flipIndex) => ({
-                    id: `${chapterId(chapter, chapterIndex)}-flip-${flipIndex}`,
-                    chapterName,
+            const chapters = Array.isArray(course?.chapters) ? course.chapters : [];
+            return chapters.flatMap((chapter, index) => {
+                const id = chapterId(chapter, index);
+                if (selectedChapterId && id !== selectedChapterId) return [];
+                return (Array.isArray(chapter?.flips) ? chapter.flips : []).map(flip => ({
+                    key: lessonCheckKey(`${flip?.front || ""}|${flip?.back || ""}`),
+                    chapterId: id,
+                    chapterName: chapter?.name || `Chapter ${index + 1}`,
                     front: flip?.front || "",
                     back: flip?.back || ""
                 }));
             });
+        }
+
+        // ---- Flip cards on a schedule and the speed round (flip-view.js,
+        // speed-view.js). Card progress travels with the lesson checklists,
+        // under "cards:<chapter>", so it follows the student's account.
+        let flipView = null;
+        let speedView = null;
+        let speedModule = null;
+        const cardTimers = new Map();
+        const cardsKey = id => `cards:${id}`;
+        const cardsStorageKey = id => `cm-cards:${selectedCourse?.id}:${id}`;
+
+        function loadCards(id) {
+            let local = null;
+            try { local = JSON.parse(localStorage.getItem(cardsStorageKey(id)) || "null"); } catch {}
+            const server = progressRecord?.lessonChecks?.[cardsKey(id)];
+            // This browser's copy wins only while its last save is still pending.
+            if (Array.isArray(local?.list) && (local.pending || !Array.isArray(server))) return local.list;
+            return Array.isArray(server) ? server : [];
+        }
+
+        async function sendCards(courseId, id, storageKey, list) {
+            cardTimers.delete(storageKey);
+            try {
+                const saved = await API.saveProgress(courseId, { lessonChecks: { chapterId: cardsKey(id), known: list } });
+                if (saved && selectedCourse?.id === courseId) progressRecord = saved;
+                if (!cardTimers.has(storageKey)) localStorage.setItem(storageKey, JSON.stringify({ list, pending: false }));
+            } catch (err) {
+                console.warn("Flip cards saved in this browser only for now:", err);
+            }
+        }
+
+        function saveCards(id, list) {
+            const courseId = selectedCourse.id;
+            const storageKey = cardsStorageKey(id);
+            try { localStorage.setItem(storageKey, JSON.stringify({ list, pending: true })); } catch {}
+            if (progressRecord) progressRecord.lessonChecks = { ...(progressRecord.lessonChecks || {}), [cardsKey(id)]: list };
+            clearTimeout(cardTimers.get(storageKey)?.timer);
+            const send = () => sendCards(courseId, id, storageKey, list);
+            cardTimers.set(storageKey, { timer: setTimeout(send, 1500), send });
+        }
+        // Leaving the page: send what is still waiting.
+        document.addEventListener("visibilitychange", () => {
+            if (document.visibilityState !== "hidden") return;
+            for (const { timer, send } of [...cardTimers.values()]) { clearTimeout(timer); send(); }
+        });
+
+        async function mountFlips() {
+            const root = selectedBox.querySelector("[data-flip-root]");
+            if (!root) return;
+            try {
+                flipView ||= (await import("./flip-view.js?v=W4")).createFlipView({
+                    esc,
+                    rich: richBlock,
+                    cards: () => flattenFlipCards(selectedCourse),
+                    load: loadCards,
+                    save: saveCards
+                });
+            } catch (err) {
+                console.error("FLIP CARDS LOAD ERROR:", err);
+                root.textContent = "Flip cards could not be loaded. Refresh the page to try again.";
+                return;
+            }
+            if (root.isConnected) flipView.mount(root);
+        }
+
+        const speedBank = course => buildQuestionBank(course).filter(q => q.question.startsWith("In your head: "));
+        const speedKey = () => `${selectedChapterId || "all"}:speed`;
+
+        // The score is saved as the best mark, and missed questions join
+        // "Review my mistakes".
+        async function saveSpeedRound(score, answers) {
+            const courseId = selectedCourse.id;
+            pendingAnswerCount += answers.length;
+            flushAnswerCount();
+            const mistakes = new Map();
+            for (const { q, correct } of answers) if (!correct) mistakes.set(q.chapterId, updateMistakes(q, false));
+            if (score) await saveWrittenScore({ key: speedKey() }, { pct: Math.min(100, score) });
+            for (const [id, keys] of mistakes) {
+                try {
+                    const saved = await API.saveProgress(courseId, { mistakes: { chapterId: id, keys } });
+                    if (saved && selectedCourse?.id === courseId) progressRecord = saved;
+                } catch (err) {
+                    console.warn("Speed round mistakes were not saved:", err);
+                    return;
+                }
+            }
+        }
+
+        async function mountSpeed() {
+            const root = selectedBox.querySelector("[data-speed-root]");
+            if (!root) return;
+            try {
+                speedModule ||= await import("./speed-view.js?v=W4");
+            } catch (err) {
+                console.error("SPEED ROUND LOAD ERROR:", err);
+                root.textContent = "The speed round could not be loaded. Refresh the page to try again.";
+                return;
+            }
+            speedView ||= speedModule.createSpeedView({
+                esc,
+                rich: richBlock,
+                inline: richInline,
+                questions: () => speedModule.speedQuestions(speedBank(selectedCourse)),
+                best: () => writtenScores()[speedKey()],
+                onDone: saveSpeedRound
+            });
+            if (root.isConnected) speedView.mount(root);
         }
 
         // ---- Written and coding questions (written-view.js, loaded when needed).
@@ -854,15 +961,6 @@
                     reference: typeof chapter?.reference === "string" ? chapter.reference.trim() : ""
                 }))
                 .filter((chapter) => chapter.reference);
-        }
-
-        function clampFlipCardIndex(cards) {
-            if (!cards.length) {
-                flipCardIndex = 0;
-                return;
-            }
-            if (flipCardIndex < 0) flipCardIndex = cards.length - 1;
-            if (flipCardIndex >= cards.length) flipCardIndex = 0;
         }
 
         function renderAdminAdSidebar() {
@@ -1151,6 +1249,7 @@
         // A timed exam has only written problems; other chapters open as before.
         function matchViewToChapter() {
             if (isTimedExam(selectedChapterId)) studyView = "written";
+            else if (studyView === "speed" && speedBank(selectedCourse).length < 10) studyView = "assessment";
             else if (studyView === "written" && !scopedWritten(selectedCourse).length) studyView = "assessment";
         }
 
@@ -1160,8 +1259,8 @@
             polish = null;
             selectedChapterId = normalizeSelectedChapter(selectedCourse, nextChapterId);
             logChapterOpen();
-            flipCardIndex = 0;
-            flipCardRevealed = false;
+            flipView?.reset();
+            speedView?.reset();
             resetAdaptiveForCourse(selectedCourse);
             if (wasExam && !isTimedExam(selectedChapterId)) studyView = "assessment";
             matchViewToChapter();
@@ -1407,6 +1506,8 @@
         function wireActions() {
             hydrateLessonChecks();
             mountWritten();
+            mountFlips();
+            mountSpeed();
             renderPlanBox();
             const closePolish = selectedBox.querySelector("[data-polish-close]");
             if (closePolish) closePolish.onclick = () => { polish = null; renderSelected(); };
@@ -1450,38 +1551,10 @@
             selectedBox.querySelectorAll("[data-view]").forEach((btn) => {
                 btn.onclick = () => {
                     const view = btn.getAttribute("data-view");
-                    studyView = view === "memory" || view === "lesson" || view === "written" ? view : "assessment";
-                    flipCardRevealed = false;
+                    studyView = view === "memory" || view === "lesson" || view === "written" || view === "speed" ? view : "assessment";
                     renderSelected();
                 };
             });
-            const prevFlipBtn = selectedBox.querySelector("[data-flip-prev]");
-            if (prevFlipBtn) {
-                prevFlipBtn.onclick = () => {
-                    const cards = flattenFlipCards(selectedCourse);
-                    flipCardIndex -= 1;
-                    clampFlipCardIndex(cards);
-                    flipCardRevealed = false;
-                    renderSelected();
-                };
-            }
-            const nextFlipBtn = selectedBox.querySelector("[data-flip-next]");
-            if (nextFlipBtn) {
-                nextFlipBtn.onclick = () => {
-                    const cards = flattenFlipCards(selectedCourse);
-                    flipCardIndex += 1;
-                    clampFlipCardIndex(cards);
-                    flipCardRevealed = false;
-                    renderSelected();
-                };
-            }
-            const flipCardBtn = selectedBox.querySelector("[data-flip-card]");
-            if (flipCardBtn) {
-                flipCardBtn.onclick = () => {
-                    flipCardRevealed = !flipCardRevealed;
-                    renderSelected();
-                };
-            }
         }
 
         if (courseSearchInput) {
@@ -1557,8 +1630,7 @@
             const flipCards = flattenFlipCards(selectedCourse);
             const references = chapterReferences(selectedCourse);
             const savedProgress = selectedProgress();
-            clampFlipCardIndex(flipCards);
-            const activeFlipCard = flipCards[flipCardIndex] || null;
+            const hasSpeed = speedBank(selectedCourse).length >= 10;
 
             selectedBox.innerHTML = `
                 <div class="study-panel rounded-lg border border-cyan-200 p-4 shadow-card md:p-5">
@@ -1572,6 +1644,7 @@
                             <button type="button" data-view="assessment" class="rounded-full border px-3 py-1 text-[11px] font-extrabold uppercase tracking-[0.16em] ${studyView === "assessment" ? "border-cyan-600 bg-cyan-600 text-white" : "border-cyan-200 bg-white text-cyan-800"}">Questions</button>
                             ${x.written ? `<button type="button" data-view="written" class="rounded-full border px-3 py-1 text-[11px] font-extrabold uppercase tracking-[0.16em] ${studyView === "written" ? "border-indigo-600 bg-indigo-600 text-white" : "border-indigo-200 bg-white text-indigo-800"}">${isTimedExam(selectedChapterId) ? "Timed exam" : "Written"}</button>` : ""}
                             ${guestMode ? "" : `<button type="button" data-view="memory" class="rounded-full border px-3 py-1 text-[11px] font-extrabold uppercase tracking-[0.16em] ${studyView === "memory" ? "border-violet-600 bg-violet-600 text-white" : "border-violet-200 bg-white text-violet-800"}">Flip Cards</button>`}
+                            ${hasSpeed ? `<button type="button" data-view="speed" class="rounded-full border px-3 py-1 text-[11px] font-extrabold uppercase tracking-[0.16em] ${studyView === "speed" ? "border-orange-700 bg-orange-700 text-white" : "border-orange-300 bg-white text-orange-800"}">Speed round</button>` : ""}
                         </div>
                     </div>
                     <p class="mb-4 text-sm leading-relaxed text-slate-700 whitespace-pre-wrap">${esc(selectedCourse.description || "")}</p>
@@ -1727,34 +1800,15 @@
                                 ` : `<div class="text-xs font-medium text-slate-600">No answers yet.</div>`}
                             </section>
                         </section>
+                    ` : studyView === "speed" ? `
+                        <section class="rounded-xl border border-orange-200 bg-gradient-to-b from-orange-50 to-white p-4 shadow-card">
+                            <h3 class="mb-3 text-lg font-extrabold text-slate-950">Speed round</h3>
+                            <div data-speed-root class="text-sm font-medium text-slate-600">Loading...</div>
+                        </section>
                     ` : `
                         <section class="rounded-xl border border-violet-200 bg-gradient-to-b from-violet-50 to-white p-4 shadow-card">
-                            <div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                                <div>
-                                    <div class="text-[11px] font-extrabold uppercase tracking-[0.18em] text-violet-700">Memory Zone</div>
-                                    <h3 class="text-lg font-extrabold text-violet-950">Flip Card Library</h3>
-                                    <p class="mt-1 text-xs font-medium text-slate-600">One card at a time. Use the corner controls to move through the deck.</p>
-                                </div>
-                                <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
-                                    <button type="button" data-flip-prev="1" class="rounded-full border border-violet-200 bg-white px-3 py-1 text-[11px] font-extrabold uppercase tracking-[0.16em] text-violet-800 hover:border-violet-400">Prev</button>
-                                    <button type="button" data-flip-next="1" class="rounded-full border border-violet-600 bg-violet-600 px-3 py-1 text-[11px] font-extrabold uppercase tracking-[0.16em] text-white hover:bg-violet-700">Next</button>
-                                </div>
-                            </div>
-                            ${activeFlipCard ? `
-                                <div class="mb-3 flex items-center justify-between gap-2">
-                                    <div class="text-[11px] font-bold uppercase tracking-wide text-violet-700">${esc(activeFlipCard.chapterName)}</div>
-                                    <span class="rounded-full border border-violet-200 bg-white px-3 py-1 text-[11px] font-mono font-bold text-violet-700 shadow-sm">${flipCardIndex + 1} / ${flipCards.length}</span>
-                                </div>
-                                <button type="button" data-flip-card="1" class="block w-full rounded-2xl border border-violet-200 bg-white p-4 text-left shadow-sm transition hover:border-violet-400 hover:shadow-card">
-                                    <div class="mb-3 flex items-center justify-between gap-2">
-                                        <div class="text-[11px] font-extrabold uppercase tracking-[0.16em] ${flipCardRevealed ? "text-slate-700" : "text-violet-800"}">${flipCardRevealed ? "Back" : "Front"}</div>
-                                        <span class="rounded-full border ${flipCardRevealed ? "border-slate-200 text-slate-600" : "border-violet-200 text-violet-700"} bg-white px-3 py-1 text-[11px] font-bold">${flipCardRevealed ? "Click to hide answer" : "Click to reveal answer"}</span>
-                                    </div>
-                                    <div class="rounded-xl ${flipCardRevealed ? "border border-slate-200 bg-slate-50" : "border border-violet-100 bg-violet-50"} p-6 text-center">
-                                        <div class="text-lg ${flipCardRevealed ? "font-medium text-slate-700" : "font-bold text-slate-900"} ">${richBlock(flipCardRevealed ? activeFlipCard.back : activeFlipCard.front)}</div>
-                                    </div>
-                                </button>
-                            ` : `<div class="rounded-lg border border-dashed border-violet-300 bg-white/80 p-4 text-xs font-medium text-slate-600">No flip cards available for this course yet.</div>`}
+                            <h3 class="mb-3 text-lg font-extrabold text-violet-950">Flip cards</h3>
+                            <div data-flip-root class="text-sm font-medium text-slate-600">Loading...</div>
                         </section>
                     `}
                 </div>
