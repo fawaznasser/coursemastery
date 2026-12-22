@@ -1,7 +1,7 @@
 // The student's "Written" tab: shows a question, marks each part, and lists
 // what was right, what was missing, and the mistakes found.
-import { buildProfile, gradeQuestion, LANGUAGES, partLetter, partPoints, questionPoints, RUNNABLE } from "./grader.js?v=W1";
-import { runPython, warmUp } from "./code-runner.js?v=W1";
+import { buildProfile, gradeQuestion, LANGUAGES, partLetter, partPoints, questionPoints, RUNNABLE } from "./grader.js?v=W2";
+import { runPython, warmUp } from "./code-runner.js?v=W2";
 
 export function esc(value) {
     return String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);

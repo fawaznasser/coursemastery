@@ -1,6 +1,6 @@
 // Runs a student's Python inside a Web Worker, away from the page. The page
 // stops the worker if the code never finishes (see code-runner.js).
-import { loadPyodide } from "./vendor/pyodide/pyodide.mjs";
+import { loadPyodide } from "./vendor/pyodide-314.0.8/pyodide.mjs";
 
 const HARNESS = String.raw`
 import ast, builtins, io, json, math, sys
@@ -192,11 +192,21 @@ def _test(code_text, test_json):
         sys.stdin, sys.stdout, sys.stderr, builtins.input = saved
 `;
 
+// Use the copy of Python that code-runner.js stored, when there is one.
+const networkFetch = self.fetch.bind(self);
+self.fetch = async (input, init) => {
+    try {
+        const stored = await caches.match(typeof input === "string" ? new URL(input, import.meta.url).href : input.href || input.url);
+        if (stored) return stored;
+    } catch { /* no storage: use the network */ }
+    return networkFetch(input, init);
+};
+
 let check;
 let runTest;
 
 try {
-    const py = await loadPyodide({ indexURL: new URL("./vendor/pyodide/", import.meta.url).href });
+    const py = await loadPyodide({ indexURL: new URL("./vendor/pyodide-314.0.8/", import.meta.url).href });
     // Answers are plain Python: no reaching out to the browser or the network.
     py.runPython("import sys\nfor _m in ('js', 'pyodide_js'): sys.modules[_m] = None");
     const scope = py.globals.get("dict")();

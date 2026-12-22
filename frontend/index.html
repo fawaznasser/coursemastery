@@ -717,7 +717,7 @@
             const root = selectedBox.querySelector("[data-written-root]");
             if (!root) return;
             try {
-                writtenModule ||= await import("./written-view.js?v=W1");
+                writtenModule ||= await import("./written-view.js?v=W2");
             } catch (err) {
                 console.error("WRITTEN QUESTIONS LOAD ERROR:", err);
                 root.textContent = "Written questions could not be loaded. Refresh the page to try again.";

@@ -579,7 +579,7 @@
             if (!ch) return;
             let editorModule;
             try {
-                [editorModule] = await Promise.all([import("./written-editor.js?v=W1"), ensureRichText()]);
+                [editorModule] = await Promise.all([import("./written-editor.js?v=W2"), ensureRichText()]);
             } catch (err) {
                 console.error("WRITTEN EDITOR LOAD ERROR:", err);
                 status.textContent = "The written question editor could not be loaded.";
