@@ -191,7 +191,7 @@
             </div>
         </div>
 
-        <div class="grid gap-5 lg:grid-cols-[350px_minmax(0,1fr)]">
+        <div class="grid grid-cols-1 gap-5 lg:grid-cols-[350px_minmax(0,1fr)]">
             <aside class="rounded-lg border border-blue-100 bg-white p-3 shadow-card lg:sticky lg:top-5 lg:h-fit">
                 <div class="mb-3 flex items-center justify-between">
                     <h2 class="text-sm font-extrabold text-blue-950">Course Library</h2>
@@ -677,11 +677,115 @@
         let writtenView = null;
 
         function scopedWritten(course) {
-            return scopedChapters(course).flatMap((chapter, index) => (Array.isArray(chapter?.written) ? chapter.written : []).map(q => ({
-                ...q,
-                key: `${chapterId(chapter, index)}:${q.id}`,
-                chapterName: chapter?.name || `Chapter ${index + 1}`
-            })));
+            return scopedChapters(course).flatMap((chapter, index) => {
+                const id = chapterId(chapter, index);
+                // A timed exam's problems only show inside the exam itself.
+                if (!selectedChapterId && isTimedExam(id)) return [];
+                return (Array.isArray(chapter?.written) ? chapter.written : []).map(q => ({
+                    ...q,
+                    key: `${id}:${q.id}`,
+                    chapterId: id,
+                    chapterName: chapter?.name || `Chapter ${index + 1}`
+                }));
+            });
+        }
+
+        // ---- Study plan: what to master first, what a chapter builds on, and
+        // timed exams (study-plan.js, mock-view.js).
+        let planModule = null;
+        let mockModule = null;
+        const mockViews = new Map();
+        const linkedProgress = new Map();
+        let polish = null;
+
+        function isTimedExam(id) {
+            return Boolean(id && !guestMode && selectedCourse?.plan?.mocks?.[id]?.minutes);
+        }
+
+        function planContext() {
+            const params = new URLSearchParams(location.search);
+            const back = courses.find(c => String(c?.id) === params.get("from"));
+            const backChapter = back?.chapters?.find(ch => String(ch.id) === params.get("fromChapter"));
+            return {
+                course: selectedCourse,
+                courses,
+                progressOf: id => (id === selectedCourse.id ? (progressRecord || {}) : linkedProgress.get(id)),
+                returnTo: back && back.id !== selectedCourse.id && planModule
+                    ? { href: planModule.studyLink(back.id, backChapter?.id), label: `${back.name}${backChapter ? `, ${backChapter.name}` : ""}` }
+                    : null
+            };
+        }
+
+        function renderPlanBox() {
+            const box = selectedBox.querySelector("[data-plan-box]");
+            if (box && planModule && selectedCourse) box.innerHTML = planModule.planBoxHtml(planContext(), selectedChapterId);
+        }
+
+        async function loadStudyPlan() {
+            if (guestMode || !selectedCourse) return;
+            try {
+                planModule ||= await import("./study-plan.js?v=W3");
+            } catch (err) {
+                console.error("STUDY PLAN LOAD ERROR:", err);
+                return;
+            }
+            renderPlanBox();
+            const known = new Set(courses.map(c => c.id));
+            await Promise.all(planModule.planCourseIds(selectedCourse).filter(id => known.has(id)).map(async id => {
+                try {
+                    linkedProgress.set(id, (await API.getProgress(id)) || {});
+                } catch (err) {
+                    console.warn("Progress of a linked course could not be loaded:", err);
+                    linkedProgress.set(id, {});
+                }
+            }));
+            renderPlanBox();
+        }
+
+        // Once per chapter and visit, when the latest answers go badly.
+        function checkPolish(chapterKey) {
+            if (!planModule || reviewMistakes || polish) return;
+            const seenKey = `cm-polish:${selectedCourse.id}:${chapterKey}`;
+            try { if (sessionStorage.getItem(seenKey)) return; } catch {}
+            const advice = planModule.polishAdvice(planContext(), chapterKey, progressRecord?.recentAnswers?.[chapterKey]);
+            if (!advice) return;
+            const chapter = selectedCourse.chapters.find(ch => String(ch.id) === chapterKey);
+            if (advice.kind === "lesson" && !String(chapter?.lesson || "").trim()) return;
+            try { sessionStorage.setItem(seenKey, "1"); } catch {}
+            polish = { advice, chapterId: chapterKey, chapterName: chapter?.name || "This chapter" };
+        }
+
+        async function mountTimedExam(root) {
+            const id = selectedChapterId;
+            try {
+                [mockModule] = await Promise.all([import("./mock-view.js?v=W3"), planModule || import("./study-plan.js?v=W3").then(m => { planModule = m; })]);
+            } catch (err) {
+                console.error("TIMED EXAM LOAD ERROR:", err);
+                root.textContent = "The exam could not be loaded. Refresh the page to try again.";
+                return;
+            }
+            if (!mockViews.has(id)) {
+                const course = selectedCourse;
+                const chapter = course.chapters.find((ch, i) => chapterId(ch, i) === id);
+                const questions = chapter.written.map(q => ({ ...q, key: `${id}:${q.id}`, chapterId: id, chapterName: chapter.name }));
+                const examKey = `${id}:exam`;
+                mockViews.set(id, mockModule.createMockView({
+                    courseId: course.id,
+                    chapterId: id,
+                    title: chapter.name,
+                    mock: course.plan.mocks[id],
+                    grading: course.grading,
+                    rich: { block: richBlock, inline: richInline },
+                    questions: () => questions,
+                    best: () => writtenScores()[examKey],
+                    onFinished: pct => saveWrittenScore({ key: examKey }, { pct }),
+                    chapterLink: target => {
+                        const found = course.chapters.find((ch, i) => chapterId(ch, i) === target);
+                        return found ? { name: found.name, href: planModule.studyLink(course.id, target) } : null;
+                    }
+                }));
+            }
+            if (root.isConnected) mockViews.get(id).mount(root);
         }
 
         function writtenScoresKey() {
@@ -698,6 +802,7 @@
             return merged;
         }
 
+        const countedWritten = new Set();
         async function saveWrittenScore(question, result) {
             const scores = writtenScores();
             const pct = Math.max(scores[question.key] || 0, result.pct);
@@ -706,7 +811,12 @@
             if (pendingAnswerCount >= 10) flushAnswerCount();
             const courseId = selectedCourse.id;
             try {
-                const saved = await API.saveProgress(courseId, { writtenScore: { key: question.key, pct } });
+                // The first mark of each question per visit also counts as an
+                // answer in its chapter.
+                const answer = question.chapterId && !countedWritten.has(question.key)
+                    ? { answer: { chapterId: question.chapterId, correct: result.pct >= 70 } } : {};
+                countedWritten.add(question.key);
+                const saved = await API.saveProgress(courseId, { writtenScore: { key: question.key, pct }, ...answer });
                 if (saved && selectedCourse?.id === courseId) progressRecord = saved;
             } catch (err) {
                 console.warn("Written mark saved in this browser only:", err);
@@ -716,8 +826,9 @@
         async function mountWritten() {
             const root = selectedBox.querySelector("[data-written-root]");
             if (!root) return;
+            if (isTimedExam(selectedChapterId)) return mountTimedExam(root);
             try {
-                writtenModule ||= await import("./written-view.js?v=W2");
+                writtenModule ||= await import("./written-view.js?v=W3");
             } catch (err) {
                 console.error("WRITTEN QUESTIONS LOAD ERROR:", err);
                 root.textContent = "Written questions could not be loaded. Refresh the page to try again.";
@@ -1037,13 +1148,23 @@
             statusEl.textContent = `Saved. Completion ${pct}% | Understanding ${understandingPct()}%`;
         }
 
+        // A timed exam has only written problems; other chapters open as before.
+        function matchViewToChapter() {
+            if (isTimedExam(selectedChapterId)) studyView = "written";
+            else if (studyView === "written" && !scopedWritten(selectedCourse).length) studyView = "assessment";
+        }
+
         async function selectStudyChapter(nextChapterId) {
+            const wasExam = isTimedExam(selectedChapterId);
             flushAnswerCount();
+            polish = null;
             selectedChapterId = normalizeSelectedChapter(selectedCourse, nextChapterId);
             logChapterOpen();
             flipCardIndex = 0;
             flipCardRevealed = false;
             resetAdaptiveForCourse(selectedCourse);
+            if (wasExam && !isTimedExam(selectedChapterId)) studyView = "assessment";
+            matchViewToChapter();
             renderSelected();
 
             const url = new URL(location.href);
@@ -1061,7 +1182,7 @@
                 progressRecord = await API.saveProgress(selectedCourse.id, {
                     activeChapterId: selectedChapterId
                 });
-                renderSelected();
+                if (!isTimedExam(selectedChapterId)) renderSelected();
                 statusEl.textContent = `Studying: ${selectedChapterName(selectedCourse)}.`;
             } catch (err) {
                 console.error("CHAPTER SELECTION SAVE ERROR:", err);
@@ -1112,7 +1233,8 @@
             pendingAnswerCount += 1;
             if (pendingAnswerCount >= 10) flushAnswerCount();
             renderSelected();
-            await saveProgress({ mistakes: { chapterId: q.chapterId, keys: mistakeKeys } });
+            await saveProgress({ mistakes: { chapterId: q.chapterId, keys: mistakeKeys }, answer: { chapterId: q.chapterId, correct } });
+            if (!correct) checkPolish(q.chapterId);
             renderSelected();
             updateStats();
             showFeedbackPrompt(false);
@@ -1136,7 +1258,7 @@
             }
             // Keep the student's mistake list and lesson checklists.
             progressRecord = progressRecord && !guestMode
-                ? { mistakes: progressRecord.mistakes, lessonChecks: progressRecord.lessonChecks, writtenScores: progressRecord.writtenScores }
+                ? { mistakes: progressRecord.mistakes, lessonChecks: progressRecord.lessonChecks, writtenScores: progressRecord.writtenScores, recentAnswers: progressRecord.recentAnswers }
                 : null;
             renderSelected();
             await saveProgress();
@@ -1285,6 +1407,14 @@
         function wireActions() {
             hydrateLessonChecks();
             mountWritten();
+            renderPlanBox();
+            const closePolish = selectedBox.querySelector("[data-polish-close]");
+            if (closePolish) closePolish.onclick = () => { polish = null; renderSelected(); };
+            const polishLesson = selectedBox.querySelector("[data-polish-lesson]");
+            if (polishLesson) polishLesson.onclick = async () => {
+                studyView = "lesson";
+                await selectStudyChapter(polishLesson.getAttribute("data-polish-lesson"));
+            };
             const chapterSelect = selectedBox.querySelector("[data-chapter-select]");
             if (chapterSelect) {
                 chapterSelect.onchange = async () => {
@@ -1440,7 +1570,7 @@
                         <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
                             <button type="button" data-view="lesson" class="rounded-full border px-3 py-1 text-[11px] font-extrabold uppercase tracking-[0.16em] ${studyView === "lesson" ? "border-emerald-600 bg-emerald-600 text-white" : "border-emerald-200 bg-white text-emerald-800"}">Lesson</button>
                             <button type="button" data-view="assessment" class="rounded-full border px-3 py-1 text-[11px] font-extrabold uppercase tracking-[0.16em] ${studyView === "assessment" ? "border-cyan-600 bg-cyan-600 text-white" : "border-cyan-200 bg-white text-cyan-800"}">Questions</button>
-                            ${x.written ? `<button type="button" data-view="written" class="rounded-full border px-3 py-1 text-[11px] font-extrabold uppercase tracking-[0.16em] ${studyView === "written" ? "border-indigo-600 bg-indigo-600 text-white" : "border-indigo-200 bg-white text-indigo-800"}">Written</button>` : ""}
+                            ${x.written ? `<button type="button" data-view="written" class="rounded-full border px-3 py-1 text-[11px] font-extrabold uppercase tracking-[0.16em] ${studyView === "written" ? "border-indigo-600 bg-indigo-600 text-white" : "border-indigo-200 bg-white text-indigo-800"}">${isTimedExam(selectedChapterId) ? "Timed exam" : "Written"}</button>` : ""}
                             ${guestMode ? "" : `<button type="button" data-view="memory" class="rounded-full border px-3 py-1 text-[11px] font-extrabold uppercase tracking-[0.16em] ${studyView === "memory" ? "border-violet-600 bg-violet-600 text-white" : "border-violet-200 bg-white text-violet-800"}">Flip Cards</button>`}
                         </div>
                     </div>
@@ -1462,6 +1592,7 @@
                             </div>
                         </div>
                     </section>
+                    <div data-plan-box></div>
                     ${renderAdminAdBanner()}
 
                     <div class="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
@@ -1491,7 +1622,7 @@
 
                     ${studyView === "lesson" ? renderLessonView() : studyView === "written" ? `
                         <section class="rounded-xl border border-indigo-200 bg-gradient-to-b from-indigo-50/80 to-white p-4 shadow-card">
-                            <h3 class="mb-3 text-lg font-extrabold text-slate-950">Written questions</h3>
+                            <h3 class="mb-3 text-lg font-extrabold text-slate-950">${isTimedExam(selectedChapterId) ? "Timed exam" : "Written questions"}</h3>
                             <div data-written-root class="text-sm font-medium text-slate-600">Loading...</div>
                         </section>
                     ` : studyView === "assessment" ? `
@@ -1522,6 +1653,7 @@
                                 <span class="rounded-full border border-cyan-200 bg-white px-3 py-1 text-[11px] font-mono font-bold text-cyan-800 shadow-sm">${adaptive.bank.length} total questions</span>
                             </div>
 
+                            ${polish && planModule ? planModule.polishHtml(polish.advice, selectedCourse.id, polish.chapterId, polish.chapterName) : ""}
                             ${q ? `
                                 <section class="mb-5 rounded-lg border border-blue-100 bg-blue-50/60 p-4">
                                     <div class="mb-3 flex flex-wrap items-center gap-2">
@@ -1689,8 +1821,10 @@
                     API.logActivity({ event: "course", courseId: selectedCourse.id });
                     logChapterOpen();
                     resetAdaptiveForCourse(selectedCourse);
+                    matchViewToChapter();
                     renderSelected();
                     statusEl.textContent = "Ready";
+                    loadStudyPlan();
                 } else {
                     renderSelected();
                     statusEl.textContent = "Ready";

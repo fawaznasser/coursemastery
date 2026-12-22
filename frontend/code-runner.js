@@ -88,7 +88,7 @@ function downloadPython() {
 let current = null;
 
 function start() {
-    const worker = new Worker(new URL("./code-runner-worker.js?v=W2", import.meta.url), { type: "module" });
+    const worker = new Worker(new URL("./code-runner-worker.js?v=W3", import.meta.url), { type: "module" });
     const waiting = new Map();
     let nextId = 1;
     const box = { worker };
@@ -139,6 +139,20 @@ let queue = Promise.resolve();
 
 export function runPython(part, source, onStatus = () => {}) {
     const job = queue.then(() => run(part, source, onStatus));
+    queue = job.catch(() => {});
+    return job;
+}
+
+// Runs code once and returns { out, value, error }, without marking it.
+export function tryPython(source, { call = "", stdin = "" }, onStatus = () => {}) {
+    const job = queue.then(async () => {
+        const box = await ready(onStatus);
+        const checked = await box.ask({ type: "check", code: source });
+        if (checked?.syntaxError) return { out: "", error: `Syntax error${checked.syntaxError.line ? ` on line ${checked.syntaxError.line}` : ""}: ${checked.syntaxError.message}` };
+        const reply = checked && await box.ask({ type: "test", code: source, test: { probe: true, call, stdin } });
+        if (!reply) { stop(); return { out: "", error: "Stopped: the code was still running after 6 seconds." }; }
+        return { out: reply.out || "", value: reply.value, error: reply.error || (reply.status === "ran" ? "" : reply.message) };
+    });
     queue = job.catch(() => {});
     return job;
 }

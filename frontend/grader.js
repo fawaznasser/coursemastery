@@ -85,7 +85,7 @@ export function tokenize(text) {
     const tokens = [];
     let sentence = 0;
     let clause = 0;
-    const re = /(\d[\d,]*(?:\.\d+)?|\.\d+)(\s?%)?|([a-z]+(?:'[a-z]+)*)|(<=|>=|!=|[<>=])|(\n\s*(?:\n|[-*•]\s|\d+[.)]\s))|([.;!?:])(?=\s|$)|([,()])/g;
+    const re = /(\d{1,3}(?:,\d{3})+(?![\d,]*\d)(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)(\s?%)?|([a-z]+(?:'[a-z]+)*)|(<=|>=|!=|[<>=])|(\n\s*(?:\n|[-*•]\s|\d+[.)]\s))|([.;!?:])(?=\s|$)|([,()])/g;
     let m;
     while ((m = re.exec(src))) {
         if (m[1] !== undefined) {

@@ -23,7 +23,8 @@ def _facts(tree):
              ast.Continue: "continue", ast.ClassDef: "class", ast.With: "with", ast.Yield: "yield",
              ast.Raise: "raise", ast.Slice: "slice", ast.Dict: "dict", ast.Set: "set", ast.List: "list",
              ast.ListComp: "comprehension", ast.SetComp: "comprehension", ast.DictComp: "comprehension",
-             ast.GeneratorExp: "comprehension", ast.In: "in", ast.NotIn: "in", ast.Tuple: "tuple"}
+             ast.GeneratorExp: "comprehension", ast.In: "in", ast.NotIn: "in", ast.Tuple: "tuple",
+             ast.And: "and", ast.Or: "or", ast.Not: "not", ast.Assert: "assert", ast.Is: "is", ast.IsNot: "is", ast.Pass: "pass"}
     def called(node):
         f = node.func
         return f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else None
@@ -46,6 +47,7 @@ def _facts(tree):
             if len(node.orelse) == 1 and isinstance(node.orelse[0], ast.If):
                 kinds.add("elif")
         if isinstance(node, ast.DictComp): kinds.add("dict")
+        if isinstance(node, ast.Constant) and node.value in (None, True, False) and isinstance(node.value, (bool, type(None))): kinds.add(str(node.value))
         if isinstance(node, ast.SetComp): kinds.add("set")
         if isinstance(node, ast.ListComp): kinds.add("list")
         if isinstance(node, ast.Name) and node.id not in shapes: kinds.add(node.id)
@@ -146,6 +148,24 @@ def _test(code_text, test_json):
     try:
         ns = {"__name__": "solution" if call else "__main__"}
         program = compile(code_text, "<answer>", "exec")
+        if test.get("probe"):
+            # A free run from the exam page: show what it prints and gives back.
+            ns["__name__"] = "__main__"
+            try:
+                exec(program, ns)
+                reply = {"status": "ran"}
+                if call:
+                    lines = ast.parse(call, "<test>")
+                    last = lines.body.pop() if lines.body and isinstance(lines.body[-1], ast.Expr) else None
+                    exec(compile(lines, "<test>", "exec"), ns)
+                    if last:
+                        value = eval(compile(ast.Expression(last.value), "<test>", "eval"), ns)
+                        if value is not None: reply["value"] = _short(repr(value), 3000)
+                return json.dumps({**reply, "out": out.getvalue().rstrip()})
+            except SystemExit:
+                return json.dumps({"status": "ran", "out": out.getvalue().rstrip()})
+            except Exception as err:
+                return json.dumps({"status": "ran", "out": out.getvalue().rstrip(), "error": _error(err)})
         if not call:
             if limit: sys.settrace(trace)
             try: exec(program, ns)

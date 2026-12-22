@@ -18,6 +18,7 @@ const { handOffIfTooLarge } = require("./largeResponse");
 const stats = require("./stats");
 const { createUploadUrl, validateUploadRequest } = require("./media");
 const { validateWrittenList, normalizeWrittenList, validateGrading, normalizeGrading } = require("./written");
+const { validatePlan, normalizePlan } = require("./plan");
 
 const ddbClient = new DynamoDBClient({});
 const db = DynamoDBDocumentClient.from(ddbClient);
@@ -80,6 +81,8 @@ function validateCourse(body) {
 
     const gradingError = validateGrading(body.grading);
     if (gradingError) return gradingError;
+    const planError = validatePlan(body.plan);
+    if (planError) return planError;
 
     if (!Array.isArray(body.chapters)) return "Invalid chapters";
 
@@ -161,11 +164,13 @@ function normalizeCourse(body) {
     }));
 
     const grading = normalizeGrading(body.grading);
+    const plan = normalizePlan(body.plan);
     return {
         id: body.id.trim(),
         name: body.name.trim(),
         description: body.description,
         ...(grading ? { grading } : {}),
+        ...(plan ? { plan } : {}),
         chapters,
         updatedAt: new Date().toISOString()
     };
@@ -1199,6 +1204,23 @@ async function handleRequest(event) {
             }
             body.id = String(courseId).trim();
         }
+        // Only the study plan: the chapters and questions are left alone.
+        if (event.httpMethod === "PUT" && body.planOnly === true) {
+            const reply = (statusCode, value) => ({
+                statusCode,
+                headers: { ...cors(), "Content-Type": "application/json" },
+                body: JSON.stringify(value)
+            });
+            const planError = body.plan === undefined ? "Missing study plan" : validatePlan(body.plan);
+            if (planError) return reply(400, { message: planError });
+            const saved = await getCourseById(body.id);
+            if (!saved || saved.type === "settings" || saved.type === "course-content") return reply(404, { message: "Course not found" });
+            // Spread, not courseMetadata: a course still stored whole keeps its chapters.
+            const updated = { ...saved, plan: normalizePlan(body.plan), updatedAt: new Date().toISOString() };
+            await db.send(new PutCommand({ TableName: TABLE, Item: updated }));
+            return reply(200, { id: updated.id, plan: updated.plan, updatedAt: updated.updatedAt });
+        }
+
         const error = validateCourse(body);
         if (error) {
             return {
@@ -1210,7 +1232,7 @@ async function handleRequest(event) {
 
         const course = normalizeCourse(body);
         // Anything an older admin page or script didn't send is kept as saved.
-        if (course.grading === undefined || course.chapters.some(ch => ch.lesson === undefined || ch.written === undefined)) {
+        if (course.grading === undefined || course.plan === undefined || course.chapters.some(ch => ch.lesson === undefined || ch.written === undefined)) {
             const existingCourse = await getCourseById(course.id);
             const existingChapters = existingCourse
                 ? hydrateCourse(existingCourse, ...(await cachedItemsAndIndex())).chapters
@@ -1222,6 +1244,7 @@ async function handleRequest(event) {
                 if (chapter.written === undefined) chapter.written = saved?.written || [];
             }
             if (course.grading === undefined && existingCourse?.grading) course.grading = existingCourse.grading;
+            if (course.plan === undefined && existingCourse?.plan) course.plan = existingCourse.plan;
         }
         await replaceCourseContent(course.id, course.chapters);
         await db.send(new PutCommand({ TableName: TABLE, Item: courseMetadata(course) }));

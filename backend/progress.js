@@ -31,6 +31,10 @@ const MAX_MISTAKES_PER_CHAPTER = 400;
 const MAX_MISTAKE_CHAPTERS = 80;
 // Best mark per written question, keyed "chapterId:questionId".
 const MAX_WRITTEN_SCORES = 2000;
+// The last answers in each chapter as a string of 1 (right) and 0 (wrong),
+// newest last. Used to judge which base chapters need polishing.
+const RECENT_ANSWERS = 30;
+const MAX_RECENT_CHAPTERS = 300;
 
 function validateProgress(body) {
     const hasProgress = body.completed !== undefined || body.progressPct !== undefined;
@@ -38,8 +42,14 @@ function validateProgress(body) {
     const hasLessonChecks = body.lessonChecks !== undefined;
     const hasMistakes = body.mistakes !== undefined;
     const hasWrittenScore = body.writtenScore !== undefined;
+    const hasAnswer = body.answer !== undefined;
 
-    if (!hasProgress && !hasActiveChapter && !hasLessonChecks && !hasMistakes && !hasWrittenScore) return "No progress update provided";
+    if (!hasProgress && !hasActiveChapter && !hasLessonChecks && !hasMistakes && !hasWrittenScore && !hasAnswer) return "No progress update provided";
+    if (hasAnswer) {
+        const a = body.answer;
+        if (!a || typeof a !== "object" || typeof a.correct !== "boolean") return "Invalid answer";
+        if (typeof a.chapterId !== "string" || !a.chapterId.trim() || a.chapterId.length > 200) return "Invalid answer chapterId";
+    }
     if (hasWrittenScore) {
         const w = body.writtenScore;
         if (!w || typeof w !== "object") return "Invalid writtenScore";
@@ -199,6 +209,16 @@ exports.handler = async (event) => {
                 };
             }
             progress.mistakes = next;
+        }
+
+        if (body.answer !== undefined) {
+            const chapterId = body.answer.chapterId.trim();
+            const saved = progress.recentAnswers || {};
+            // Never refuse the save over this: a very long list just stops growing.
+            if (saved[chapterId] !== undefined || Object.keys(saved).length < MAX_RECENT_CHAPTERS) {
+                const line = `${saved[chapterId] || ""}${body.answer.correct ? "1" : "0"}`.slice(-RECENT_ANSWERS);
+                progress.recentAnswers = { ...saved, [chapterId]: line };
+            }
         }
 
         if (body.writtenScore !== undefined) {

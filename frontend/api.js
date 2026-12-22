@@ -87,6 +87,7 @@ export const API = {
     saveSettings: (settings) => request("/settings", "PUT", settings),
     saveCourse: (c) => request("/courses", "POST", c),
     updateCourse: (id, c) => request(`/courses/${encodeURIComponent(id)}`, "PUT", c),
+    savePlan: (id, plan) => request(`/courses/${encodeURIComponent(id)}`, "PUT", { planOnly: true, plan }),
     deleteCourse: (id) => request(`/courses/${encodeURIComponent(id)}`, "DELETE"),
     getCourseChapters: (courseId) => request(`/courses/${encodeURIComponent(courseId)}/chapters`),
     addCourseChapter: (courseId, chapter) => request(`/courses/${encodeURIComponent(courseId)}/chapters`, "POST", chapter),

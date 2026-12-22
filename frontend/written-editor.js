@@ -1,7 +1,7 @@
 // Admin editor for one written/coding question. The page gives it a question
 // (or null for a new one) and gets back clean questions to save.
-import { buildProfile, checkQuestion, LANGUAGES, partLetter, questionPoints, RUNNABLE } from "./grader.js?v=W2";
-import { esc, markQuestion, resultHtml, wireCodeBox } from "./written-view.js?v=W2";
+import { buildProfile, checkQuestion, LANGUAGES, partLetter, questionPoints, RUNNABLE } from "./grader.js?v=W3";
+import { esc, markQuestion, resultHtml, wireCodeBox } from "./written-view.js?v=W3";
 
 const newIdea = () => ({ label: "", points: 1, accept: "", partial: "" });
 const newFlaw = () => ({ message: "", match: "", penalty: 0 });

@@ -123,7 +123,7 @@
             </div>
         </header>
 
-        <div class="grid gap-5 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+        <div class="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
             <section class="admin-panel rounded-lg border border-blue-200 p-4 shadow-card md:p-5">
                 <h2 id="formTitle" class="mb-3 text-lg font-extrabold text-blue-950">Add Course</h2>
                 <form id="courseForm" class="space-y-3">
@@ -154,6 +154,8 @@
                         </div>
                         <p class="mt-2 text-xs font-medium text-slate-600">Saved with "Save Course".</p>
                     </details>
+
+                    <div id="studyPlan"></div>
 
                     <div class="rounded-lg border border-blue-100 bg-blue-50 p-3">
                         <div class="mb-2 flex items-center justify-between">
@@ -579,7 +581,7 @@
             if (!ch) return;
             let editorModule;
             try {
-                [editorModule] = await Promise.all([import("./written-editor.js?v=W2"), ensureRichText()]);
+                [editorModule] = await Promise.all([import("./written-editor.js?v=W3"), ensureRichText()]);
             } catch (err) {
                 console.error("WRITTEN EDITOR LOAD ERROR:", err);
                 status.textContent = "The written question editor could not be loaded.";
@@ -1091,6 +1093,8 @@
             chapters = [];
             writtenEditors.clear();
             renderChapters();
+            planBox.innerHTML = "";
+            planBox.removeAttribute("data-course");
             formTitle.textContent = "Add Course";
             cancelEditBtn.classList.add("hidden");
             deleteCourseBtn.classList.add("hidden");
@@ -1171,6 +1175,32 @@
             return dataUrl;
         }
 
+        const planBox = document.getElementById("studyPlan");
+        async function openPlanEditor(course) {
+            // Refreshing the same course keeps plan changes not saved yet.
+            const key = JSON.stringify([course.id, (course.chapters || []).map(ch => ch.id)]);
+            if (planBox.getAttribute("data-course") === key) return;
+            planBox.setAttribute("data-course", key);
+            planBox.innerHTML = "";
+            try {
+                const { mountPlanEditor } = await import("./plan-editor.js?v=W3");
+                if (planBox.getAttribute("data-course") !== key) return;
+                mountPlanEditor(planBox, {
+                    course,
+                    courses: allCourses,
+                    save: async plan => {
+                        const saved = await API.savePlan(course.id, plan);
+                        const listed = allCourses.find(c => c.id === course.id);
+                        if (listed && saved?.plan) listed.plan = saved.plan;
+                        return saved;
+                    }
+                });
+            } catch (err) {
+                console.error("PLAN EDITOR LOAD ERROR:", err);
+                planBox.textContent = "The study plan editor could not be loaded.";
+            }
+        }
+
         function setEditMode(course) {
             // Reloading the same course keeps any question still being written.
             if (editingCourseId !== course.id) writtenEditors.clear();
@@ -1202,6 +1232,7 @@
                 ui: { showMcqEditor: false, showFlipEditor: false, editingMcqIndex: null, mcqDraft: createEmptyMcqDraft(), flipDraft: createEmptyFlipDraft() }
             }));
             renderChapters();
+            openPlanEditor(course);
             cancelEditBtn.classList.remove("hidden");
             deleteCourseBtn.classList.remove("hidden");
             window.scrollTo({ top: 0, behavior: "smooth" });
