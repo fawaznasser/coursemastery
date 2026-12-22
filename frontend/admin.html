@@ -140,6 +140,21 @@
                         <textarea id="courseDescription" class="field w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-bluex focus:outline-none focus:ring-2 focus:ring-blue-100" rows="3"></textarea>
                     </div>
 
+                    <details class="rounded-lg border border-indigo-200 bg-indigo-50/60 p-3">
+                        <summary class="cursor-pointer text-sm font-extrabold text-indigo-950">Marking words for this course's written questions</summary>
+                        <div class="mt-2 grid gap-3 sm:grid-cols-2">
+                            <div>
+                                <label for="gradingSynonyms" class="mb-1 block text-xs font-bold text-slate-700">Words that mean the same (one group per line)</label>
+                                <textarea id="gradingSynonyms" rows="4" class="field w-full rounded border border-slate-200 px-2 py-1.5 font-mono text-xs" placeholder="water = h2o&#10;atp = adenosine triphosphate"></textarea>
+                            </div>
+                            <div>
+                                <label for="gradingKeepApart" class="mb-1 block text-xs font-bold text-slate-700">Similar words that must not be mixed up (one group per line)</label>
+                                <textarea id="gradingKeepApart" rows="4" class="field w-full rounded border border-slate-200 px-2 py-1.5 font-mono text-xs" placeholder="prophage, prophase"></textarea>
+                            </div>
+                        </div>
+                        <p class="mt-2 text-xs font-medium text-slate-600">Saved with "Save Course".</p>
+                    </details>
+
                     <div class="rounded-lg border border-blue-100 bg-blue-50 p-3">
                         <div class="mb-2 flex items-center justify-between">
                             <h3 class="font-extrabold text-blue-950">Chapters</h3>
@@ -169,6 +184,12 @@
                         <div class="loading-bar h-full rounded-full bg-gradient-to-r from-cyan-500 via-blue-600 to-cyan-500 shadow-sm"></div>
                     </div>
                 </div>
+                <section class="mb-4 rounded-lg border border-blue-200 bg-blue-50/60 p-4">
+                    <h2 class="mb-2 text-lg font-extrabold text-blue-950">Courses</h2>
+                    <label for="adminCourseSearch" class="mb-1 block text-sm font-bold text-slate-700">Search courses</label>
+                    <input id="adminCourseSearch" type="search" autocomplete="off" class="field mb-3 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-bluex focus:outline-none focus:ring-2 focus:ring-blue-100" placeholder="Course name, ID or description" />
+                    <div id="admin" class="max-h-[36rem] space-y-3 overflow-y-auto"></div>
+                </section>
                 <section class="mb-4 rounded-lg border border-amber-200 bg-amber-50/70 p-4">
                     <div class="mb-3">
                         <h2 class="text-lg font-extrabold text-amber-950">Site Settings</h2>
@@ -272,7 +293,6 @@
                         <div class="rounded-lg border border-dashed border-violet-300 bg-white p-3 text-xs font-semibold text-slate-500">Loading feedback...</div>
                     </div>
                 </section>
-                <div id="admin" class="space-y-3"></div>
             </section>
         </div>
     </div>
@@ -307,6 +327,9 @@
         const nameInput = document.getElementById("courseName");
         const descInput = document.getElementById("courseDescription");
         const chapterNameInput = document.getElementById("chapterNameInput");
+        const gradingSynonyms = document.getElementById("gradingSynonyms");
+        const gradingKeepApart = document.getElementById("gradingKeepApart");
+        const readGrading = () => ({ synonyms: gradingSynonyms.value, keepApart: gradingKeepApart.value });
         const adsForm = document.getElementById("adsForm");
         const heroEnabled = document.getElementById("heroEnabled");
         const heroEyebrow = document.getElementById("heroEyebrow");
@@ -334,6 +357,9 @@
 
         let chapters = [];
         let editingCourseId = null;
+        // Open written-question editors: chapter id -> { index, element }.
+        // Kept outside the chapter list so redrawing it never loses a draft.
+        const writtenEditors = new Map();
         let siteSettings = null;
         let heroImageUrl = "";
         let sidebarImageUrl = "";
@@ -396,6 +422,7 @@
                 lesson: "",
                 mcqs: [],
                 flips: [],
+                written: [],
                 ui: { showMcqEditor: false, showFlipEditor: false, editingMcqIndex: null, mcqDraft: createEmptyMcqDraft(), flipDraft: createEmptyFlipDraft() }
             };
 
@@ -433,7 +460,8 @@
             return {
                 chapters: ch.length,
                 mcq: ch.reduce((n, c) => n + (Array.isArray(c.mcqs) ? c.mcqs.length : (Number(c.mcqCount) || 0)), 0),
-                flip: ch.reduce((n, c) => n + (Array.isArray(c.flips) ? c.flips.length : (Number(c.flipCount) || 0)), 0)
+                flip: ch.reduce((n, c) => n + (Array.isArray(c.flips) ? c.flips.length : (Number(c.flipCount) || 0)), 0),
+                written: ch.reduce((n, c) => n + (Array.isArray(c.written) ? c.written.length : (Number(c.writtenCount) || 0)), 0)
             };
         }
 
@@ -517,6 +545,9 @@
                     const markdown = `![${alt}](${url})`;
                     const ch = chapters.find(x => x.id === chapterId);
                     let target = lastMediaField.get(chapterId);
+                    if (target && !target.isConnected && target.hasAttribute("data-path")) {
+                        target = writtenEditors.get(chapterId)?.element.querySelector(`[data-path="${target.getAttribute("data-path")}"]`);
+                    }
                     if (!target || !target.isConnected) {
                         if (ch) ch.ui.showLesson = true;
                         renderChapters();
@@ -543,13 +574,118 @@
             return ch.lesson || "";
         }
 
+        async function openWrittenEditor(chapterId, index = null) {
+            const ch = chapters.find(x => x.id === chapterId);
+            if (!ch) return;
+            let editorModule;
+            try {
+                [editorModule] = await Promise.all([import("./written-editor.js?v=W1"), ensureRichText()]);
+            } catch (err) {
+                console.error("WRITTEN EDITOR LOAD ERROR:", err);
+                status.textContent = "The written question editor could not be loaded.";
+                return;
+            }
+            const element = editorModule.createWrittenEditor({
+                question: index === null ? null : ch.written[index],
+                grading: readGrading,
+                rich: () => ({ block: t => `<div class="rich-text">${richModule.renderRich(t)}</div>`, inline: t => richModule.renderRich(t, { inline: true }) }),
+                onSave: list => saveWritten(chapterId, writtenEditors.get(chapterId)?.index ?? null, list),
+                onCancel: () => { writtenEditors.delete(chapterId); renderChapters(); }
+            });
+            // Uploaded images go into the question text last clicked in.
+            element.addEventListener("focusin", event => {
+                if (/(?:prompt|modelAnswer)$/.test(event.target.getAttribute("data-path") || "")) lastMediaField.set(chapterId, event.target);
+            });
+            writtenEditors.set(chapterId, { index, element });
+            renderChapters();
+            element.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+
+        // Saves the chapter with the new or changed questions. Throws if they
+        // did not reach the database, so the editor keeps the draft.
+        async function saveWritten(chapterId, index, list) {
+            const ch = chapters.find(x => x.id === chapterId);
+            if (!ch) throw new Error("This chapter is no longer open.");
+            const next = ch.written.slice();
+            if (index === null || list.length > 1) {
+                const used = new Set(next.map(q => q.id));
+                next.push(...list.map(q => (used.has(q.id) ? { ...q, id: crypto.randomUUID() } : q)));
+            } else {
+                next[index] = list[0];
+            }
+            if (editingCourseId) await putWritten(ch, next);
+            ch.written = next;
+            writtenEditors.delete(chapterId);
+            renderChapters();
+            status.textContent = editingCourseId ? "Written question saved." : "Written question added. Save the course to keep it.";
+        }
+
+        async function putWritten(ch, written) {
+            const name = [...chaptersBox.querySelectorAll("[data-ch-name]")].find(n => n.getAttribute("data-ch-name") === ch.id)?.value.trim();
+            const reference = [...chaptersBox.querySelectorAll("[data-ch-reference]")].find(n => n.getAttribute("data-ch-reference") === ch.id)?.value;
+            if (name) ch.name = name;
+            if (reference !== undefined) ch.reference = reference;
+            const saved = await API.updateCourseChapter(editingCourseId, ch.id, {
+                id: ch.id,
+                name: ch.name,
+                reference: ch.reference,
+                lesson: readLessonInput(ch),
+                mcqs: ch.mcqs,
+                flips: ch.flips,
+                written
+            });
+            if (!Array.isArray(saved?.written) || saved.written.length !== written.length) {
+                throw new Error("The server does not support written questions yet. Deploy the backend update first.");
+            }
+        }
+
+        function wireWritten() {
+            chaptersBox.querySelectorAll("[data-written-slot]").forEach(slot => {
+                const open = writtenEditors.get(slot.getAttribute("data-written-slot"));
+                if (open) slot.replaceWith(open.element);
+            });
+            const target = raw => {
+                const cut = raw.lastIndexOf(":");
+                return [raw.slice(0, cut), Number(raw.slice(cut + 1))];
+            };
+            chaptersBox.querySelectorAll("[data-add-written]").forEach(btn => {
+                btn.onclick = () => openWrittenEditor(btn.getAttribute("data-add-written"));
+            });
+            chaptersBox.querySelectorAll("[data-edit-written]").forEach(btn => {
+                btn.onclick = () => openWrittenEditor(...target(btn.getAttribute("data-edit-written")));
+            });
+            chaptersBox.querySelectorAll("[data-del-written]").forEach(btn => {
+                btn.onclick = async () => {
+                    const [chapterId, index] = target(btn.getAttribute("data-del-written"));
+                    const ch = chapters.find(x => x.id === chapterId);
+                    if (!ch || !confirm(`Delete written question ${index + 1}? This cannot be undone.`)) return;
+                    const next = ch.written.filter((_, i) => i !== index);
+                    try {
+                        if (editingCourseId) {
+                            status.textContent = "Deleting question...";
+                            await putWritten(ch, next);
+                        }
+                        ch.written = next;
+                        const open = writtenEditors.get(chapterId);
+                        if (open && open.index === index) writtenEditors.delete(chapterId);
+                        else if (open && open.index > index) open.index -= 1;
+                        renderChapters();
+                        status.textContent = "Written question deleted.";
+                    } catch (err) {
+                        console.error("DELETE WRITTEN ERROR:", err);
+                        status.textContent = "Failed to delete the written question.";
+                    }
+                };
+            });
+        }
+
         function renderChapters() {
             chapters.forEach(ensureChapterUi);
             chaptersBox.innerHTML = chapters.map(ch => `
                 <div class="action-card rounded-lg border border-blue-100 bg-white p-3" data-ch-id="${esc(ch.id)}">
                     <div class="mb-2 flex items-center justify-between">
                         <input data-ch-name="${esc(ch.id)}" class="field rounded border border-slate-200 px-2 py-1 text-sm font-bold text-blue-950" value="${esc(ch.name)}" />
-                        <div class="rounded bg-blue-50 px-2 py-0.5 text-xs font-bold text-blue-700">MCQ: ${ch.mcqs.length} | Flip: ${ch.flips.length}</div>
+                        <div class="rounded bg-blue-50 px-2 py-0.5 text-xs font-bold text-blue-700">MCQ: ${ch.mcqs.length} | Flip: ${ch.flips.length} | Written: ${ch.written.length}</div>
                     </div>
                     <textarea data-ch-reference="${esc(ch.id)}" class="field mb-2 w-full rounded border border-slate-200 px-2 py-2 text-xs text-slate-700" rows="3" placeholder="Chapter reference notes for students">${esc(ch.reference || "")}</textarea>
                     <details class="mb-2 rounded-lg border border-emerald-200 bg-emerald-50/60 p-2" data-lesson-box="${esc(ch.id)}" ${ch.ui.showLesson ? "open" : ""}>
@@ -565,6 +701,7 @@
                         <button type="button" class="rounded border border-cyan-700 bg-cyan-600 px-2 py-1 text-xs font-bold text-white hover:bg-cyan-700" data-save-ch="${esc(ch.id)}">Save Chapter</button>
                         <button type="button" class="rounded border border-blue-700 bg-blue-600 px-2 py-1 text-xs font-bold text-white hover:bg-blue-700" data-toggle-mcq="${esc(ch.id)}">${ch.ui.showMcqEditor ? "Close MCQ" : "Add MCQ"}</button>
                         <button type="button" class="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50" data-toggle-flip="${esc(ch.id)}">${ch.ui.showFlipEditor ? "Close Flip" : "Add Flip Card"}</button>
+                        <button type="button" class="rounded border border-indigo-700 bg-indigo-600 px-2 py-1 text-xs font-bold text-white hover:bg-indigo-700" data-add-written="${esc(ch.id)}">Add Written Question</button>
                         <button type="button" class="rounded border border-emerald-700 bg-white px-2 py-1 text-xs font-bold text-emerald-800 hover:bg-emerald-50" data-upload-media="${esc(ch.id)}">Upload Image/GIF/Video</button>
                         <button type="button" class="rounded border border-rose-700 bg-rose-600 px-2 py-1 text-xs font-bold text-white hover:bg-rose-700" data-del-ch="${esc(ch.id)}">Delete Chapter</button>
                     </div>
@@ -614,7 +751,17 @@
                             </div>
                         </div>
                     ` : ""}
+                    <div data-written-slot="${esc(ch.id)}"></div>
                     <div class="space-y-1 text-xs text-slate-700">
+                        ${ch.written.map((w, i) => `
+                            <div class="flex items-start justify-between gap-2 rounded border border-indigo-200 bg-indigo-50 px-2 py-1 font-semibold text-indigo-950">
+                                <div class="min-w-0">Written ${i + 1} <span class="ml-1 rounded px-1.5 py-0.5 ${diffClass(w.difficulty)}">${esc(w.difficulty)}</span> ${esc(w.prompt || w.parts?.[0]?.prompt || "")} <span class="font-medium text-slate-600">(${w.parts.length} part${w.parts.length === 1 ? "" : "s"}${w.parts.some(p => p.kind === "code") ? ", code" : ""})</span></div>
+                                <div class="flex shrink-0 gap-1">
+                                    <button type="button" class="rounded border border-indigo-300 bg-white px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-indigo-700 hover:bg-indigo-50" data-edit-written="${esc(ch.id)}:${i}">Edit</button>
+                                    <button type="button" class="rounded border border-rose-300 bg-white px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-rose-700 hover:bg-rose-50" data-del-written="${esc(ch.id)}:${i}">Delete</button>
+                                </div>
+                            </div>
+                        `).join("")}
                         ${ch.mcqs.map((m, i) => `
                             <div class="flex items-start justify-between gap-2 rounded border border-blue-100 bg-blue-50 px-2 py-1 font-semibold text-blue-950">
                                 <div class="min-w-0">
@@ -637,6 +784,7 @@
                 </div>
             `).join("");
 
+            wireWritten();
             chaptersBox.querySelectorAll("[data-ch-lesson]").forEach(area => {
                 area.oninput = () => {
                     const ch = chapters.find(x => x.id === area.getAttribute("data-ch-lesson"));
@@ -773,7 +921,8 @@
                                 reference: ch.reference,
                                 lesson: readLessonInput(ch),
                                 mcqs: ch.mcqs,
-                                flips: ch.flips
+                                flips: ch.flips,
+                                written: ch.written
                             });
                             await refreshEditingCourse(editingCourseId);
                             status.textContent = wasEditing ? "Question updated." : "Question saved.";
@@ -917,7 +1066,8 @@
                                 reference: ch.reference,
                                 lesson: readLessonInput(ch),
                                 mcqs: ch.mcqs,
-                                flips: ch.flips
+                                flips: ch.flips,
+                                written: ch.written
                             });
                             await refreshEditingCourse(editingCourseId);
                             status.textContent = "Chapter saved.";
@@ -939,6 +1089,7 @@
             idInput.readOnly = false;
             editingCourseId = null;
             chapters = [];
+            writtenEditors.clear();
             renderChapters();
             formTitle.textContent = "Add Course";
             cancelEditBtn.classList.add("hidden");
@@ -1021,12 +1172,16 @@
         }
 
         function setEditMode(course) {
+            // Reloading the same course keeps any question still being written.
+            if (editingCourseId !== course.id) writtenEditors.clear();
             formTitle.textContent = `Edit Course: ${course.id}`;
             idInput.value = course.id || "";
             idInput.readOnly = true;
             editingCourseId = course.id || null;
             nameInput.value = course.name || "";
             descInput.value = course.description || "";
+            gradingSynonyms.value = course.grading?.synonyms || "";
+            gradingKeepApart.value = course.grading?.keepApart || "";
             const source = Array.isArray(course.chapters) ? course.chapters : [];
             chapters = source.map(ch => ({
                 id: ch.id || crypto.randomUUID(),
@@ -1043,6 +1198,7 @@
                     }))
                     : [],
                 flips: Array.isArray(ch.flips) ? ch.flips : [],
+                written: Array.isArray(ch.written) ? ch.written : [],
                 ui: { showMcqEditor: false, showFlipEditor: false, editingMcqIndex: null, mcqDraft: createEmptyMcqDraft(), flipDraft: createEmptyFlipDraft() }
             }));
             renderChapters();
@@ -1051,13 +1207,28 @@
             window.scrollTo({ top: 0, behavior: "smooth" });
         }
 
+        let allCourses = [];
+        const courseSearch = document.getElementById("adminCourseSearch");
+        courseSearch.addEventListener("input", renderCourseList);
+
         function renderCourses(courses) {
+            allCourses = courses;
+            status.textContent = courses.length ? `Loaded ${courses.length} course(s).` : "No courses found yet.";
+            renderCourseList();
+        }
+
+        function renderCourseList() {
+            const words = courseSearch.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+            const courses = allCourses.filter(c => {
+                const text = `${c.name || ""} ${c.id || ""} ${c.description || ""}`.toLowerCase();
+                return words.every(word => text.includes(word));
+            });
             if (!courses.length) {
-                status.textContent = "No courses found yet.";
-                adminBox.innerHTML = "";
+                adminBox.innerHTML = allCourses.length
+                    ? `<div class="rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-4 text-center text-xs font-semibold text-slate-600">No courses match "${esc(courseSearch.value.trim())}".</div>`
+                    : "";
                 return;
             }
-            status.textContent = `Loaded ${courses.length} course(s).`;
             adminBox.innerHTML = courses.map(c => {
                 const x = counts(c);
                 return `
@@ -1074,7 +1245,7 @@
                             </div>
                         </div>
                         <div class="mt-2 text-xs font-medium text-slate-700 whitespace-pre-wrap">${esc(c.description || "")}</div>
-                        <div class="mt-2 text-xs font-bold text-blue-800">${x.chapters} chapters | ${x.mcq} MCQs | ${x.flip} cards</div>
+                        <div class="mt-2 text-xs font-bold text-blue-800">${x.chapters} chapters | ${x.mcq} MCQs | ${x.flip} cards | ${x.written} written</div>
                     </div>
                 `;
             }).join("");
@@ -1369,6 +1540,7 @@
                 id: idInput.value.trim(),
                 name: nameInput.value.trim(),
                 description: descInput.value,
+                grading: readGrading(),
                 chapters
             };
             const isEdit = Boolean(editingCourseId);

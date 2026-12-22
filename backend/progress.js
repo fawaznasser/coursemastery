@@ -29,14 +29,23 @@ const MAX_LESSON_CHAPTERS = 200;
 // Questions a student got wrong and has not yet answered correctly, per chapter.
 const MAX_MISTAKES_PER_CHAPTER = 400;
 const MAX_MISTAKE_CHAPTERS = 80;
+// Best mark per written question, keyed "chapterId:questionId".
+const MAX_WRITTEN_SCORES = 2000;
 
 function validateProgress(body) {
     const hasProgress = body.completed !== undefined || body.progressPct !== undefined;
     const hasActiveChapter = body.activeChapterId !== undefined;
     const hasLessonChecks = body.lessonChecks !== undefined;
     const hasMistakes = body.mistakes !== undefined;
+    const hasWrittenScore = body.writtenScore !== undefined;
 
-    if (!hasProgress && !hasActiveChapter && !hasLessonChecks && !hasMistakes) return "No progress update provided";
+    if (!hasProgress && !hasActiveChapter && !hasLessonChecks && !hasMistakes && !hasWrittenScore) return "No progress update provided";
+    if (hasWrittenScore) {
+        const w = body.writtenScore;
+        if (!w || typeof w !== "object") return "Invalid writtenScore";
+        if (typeof w.key !== "string" || !w.key.trim() || w.key.length > 300) return "Invalid writtenScore key";
+        if (!Number.isInteger(w.pct) || w.pct < 0 || w.pct > 100) return "writtenScore pct must be 0-100";
+    }
     if (hasMistakes) {
         const m = body.mistakes;
         if (!m || typeof m !== "object") return "Invalid mistakes";
@@ -190,6 +199,19 @@ exports.handler = async (event) => {
                 };
             }
             progress.mistakes = next;
+        }
+
+        if (body.writtenScore !== undefined) {
+            const key = body.writtenScore.key.trim();
+            const saved = progress.writtenScores || {};
+            if (saved[key] === undefined && Object.keys(saved).length >= MAX_WRITTEN_SCORES) {
+                return {
+                    statusCode: 400,
+                    headers: { ...cors(), "Content-Type": "application/json" },
+                    body: JSON.stringify({ message: "Too many written question scores" })
+                };
+            }
+            progress.writtenScores = { ...saved, [key]: Math.max(saved[key] || 0, body.writtenScore.pct) };
         }
 
         await db.send(new PutCommand({ TableName: TABLE, Item: progress }));

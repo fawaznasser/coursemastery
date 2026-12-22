@@ -2,10 +2,14 @@
   "name": "coursemastery-frontend",
   "private": true,
   "scripts": {
-    "build": "tailwindcss -i ./styles.input.css -o ./styles.css --minify"
+    "build": "node scripts/copy-pyodide.mjs && tailwindcss -i ./styles.input.css -o ./styles.css --minify",
+    "test": "node --test test/*.test.mjs"
   },
   "devDependencies": {
     "@tailwindcss/cli": "4.3.0",
     "tailwindcss": "4.3.3"
+  },
+  "dependencies": {
+    "pyodide": "314.0.8"
   }
 }

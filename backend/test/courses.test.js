@@ -103,8 +103,8 @@ test("buildContentIndex and hydrateCourse rebuild chapters in order", () => {
     assert.deepEqual(hydrateCourse(items[0], items), course);
     const summary = summarizeCourse(course);
     assert.deepEqual(summary.chapters, [
-        { id: "a", name: "A", mcqCount: 2, flipCount: 0, hasLesson: false },
-        { id: "b", name: "B", mcqCount: 0, flipCount: 1, hasLesson: false }
+        { id: "a", name: "A", mcqCount: 2, flipCount: 0, writtenCount: 0, hasLesson: false },
+        { id: "b", name: "B", mcqCount: 0, flipCount: 1, writtenCount: 0, hasLesson: false }
     ]);
     assert.equal(summary.summary, true);
 });

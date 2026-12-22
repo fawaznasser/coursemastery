@@ -55,7 +55,7 @@ if (-not (Test-Path (Join-Path $BackendDir "node_modules"))) {
     }
 }
 
-if (-not (Test-Path (Join-Path $FrontendDir "node_modules"))) {
+if (-not (Test-Path (Join-Path $FrontendDir "node_modules/pyodide"))) {
     Push-Location $FrontendDir
     try {
         cmd /c npm ci

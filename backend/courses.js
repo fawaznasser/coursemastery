@@ -17,6 +17,7 @@ const { user, admin } = require("./auth");
 const { handOffIfTooLarge } = require("./largeResponse");
 const stats = require("./stats");
 const { createUploadUrl, validateUploadRequest } = require("./media");
+const { validateWrittenList, normalizeWrittenList, validateGrading, normalizeGrading } = require("./written");
 
 const ddbClient = new DynamoDBClient({});
 const db = DynamoDBDocumentClient.from(ddbClient);
@@ -77,6 +78,9 @@ function validateCourse(body) {
     if (typeof body.name !== "string" || !body.name.trim()) return "Invalid name";
     if (typeof body.description !== "string") return "Invalid description";
 
+    const gradingError = validateGrading(body.grading);
+    if (gradingError) return gradingError;
+
     if (!Array.isArray(body.chapters)) return "Invalid chapters";
 
     for (const chapter of body.chapters) {
@@ -85,6 +89,8 @@ function validateCourse(body) {
         if (chapter.reference !== undefined && typeof chapter.reference !== "string") return "Chapter reference must be text";
         const lessonError = validateLesson(chapter.lesson);
         if (lessonError) return lessonError;
+        const writtenError = validateWrittenList(chapter.written);
+        if (writtenError) return writtenError;
 
         if (chapter.mcqs !== undefined) {
             if (!Array.isArray(chapter.mcqs)) return "Invalid chapter MCQs";
@@ -112,6 +118,8 @@ function validateChapter(chapter) {
     if (chapter.reference !== undefined && typeof chapter.reference !== "string") return "Chapter reference must be text";
     const lessonError = validateLesson(chapter.lesson);
     if (lessonError) return lessonError;
+    const writtenError = validateWrittenList(chapter.written);
+    if (writtenError) return writtenError;
 
     if (chapter.mcqs !== undefined) {
         if (!Array.isArray(chapter.mcqs)) return "Invalid chapter MCQs";
@@ -138,6 +146,7 @@ function normalizeCourse(body) {
         name: ch.name.trim(),
         reference: typeof ch.reference === "string" ? ch.reference.trim() : "",
         lesson: normalizeLesson(ch.lesson),
+        written: normalizeWrittenList(ch.written),
         mcqs: (ch.mcqs || []).map(m => ({
             question: m.question.trim(),
             options: m.options.map(o => o.trim()),
@@ -151,10 +160,12 @@ function normalizeCourse(body) {
         }))
     }));
 
+    const grading = normalizeGrading(body.grading);
     return {
         id: body.id.trim(),
         name: body.name.trim(),
         description: body.description,
+        ...(grading ? { grading } : {}),
         chapters,
         updatedAt: new Date().toISOString()
     };
@@ -264,6 +275,7 @@ function normalizeChapter(chapter, fallbackId) {
         name: String(chapter.name || "").trim(),
         reference: typeof chapter.reference === "string" ? chapter.reference.trim() : "",
         lesson: normalizeLesson(chapter.lesson),
+        written: normalizeWrittenList(chapter.written),
         mcqs: Array.isArray(chapter.mcqs)
             ? chapter.mcqs.map(m => ({
                 question: m.question.trim(),
@@ -347,6 +359,8 @@ function contentItemsForCourse(items, courseId) {
     return items.filter(item => item?.type === "course-content" && item.courseId === courseId);
 }
 
+const CONTENT_BUCKETS = { mcq: "mcqs", flip: "flips", written: "written" };
+
 // Groups every content item by course and chapter in one pass, so building
 // courses costs O(items) instead of O(courses x items x chapters).
 function buildContentIndex(items) {
@@ -355,13 +369,13 @@ function buildContentIndex(items) {
         if (item?.type !== "course-content") continue;
         let entry = byCourse.get(item.courseId);
         if (!entry) {
-            entry = { chapters: [], mcqs: new Map(), flips: new Map() };
+            entry = { chapters: [], mcqs: new Map(), flips: new Map(), written: new Map() };
             byCourse.set(item.courseId, entry);
         }
         if (item.contentType === "chapter") {
             entry.chapters.push(item);
-        } else if (item.contentType === "mcq" || item.contentType === "flip") {
-            const bucket = item.contentType === "mcq" ? entry.mcqs : entry.flips;
+        } else if (CONTENT_BUCKETS[item.contentType]) {
+            const bucket = entry[CONTENT_BUCKETS[item.contentType]];
             if (!bucket.has(item.chapterId)) bucket.set(item.chapterId, []);
             bucket.get(item.chapterId).push(item);
         }
@@ -396,7 +410,11 @@ function hydrateCourse(course, items, index) {
             flips: (entry.flips.get(chapter.chapterId) || [])
                 .slice()
                 .sort(byOrder)
-                .map(({ front, back }) => ({ front, back }))
+                .map(({ front, back }) => ({ front, back })),
+            written: (entry.written.get(chapter.chapterId) || [])
+                .slice()
+                .sort(byOrder)
+                .map(({ questionId, prompt, difficulty, parts }) => ({ id: questionId, prompt, difficulty, parts }))
         }));
     return { ...course, chapters };
 }
@@ -408,6 +426,7 @@ function summarizeCourse(course) {
         name: ch.name,
         mcqCount: Array.isArray(ch.mcqs) ? ch.mcqs.length : 0,
         flipCount: Array.isArray(ch.flips) ? ch.flips.length : 0,
+        writtenCount: Array.isArray(ch.written) ? ch.written.length : 0,
         hasLesson: typeof ch.lesson === "string" && ch.lesson.trim().length > 0
     }));
     return { ...course, chapters, summary: true };
@@ -526,6 +545,17 @@ function chapterItems(courseId, chapter, chapterOrder) {
         chapterId: chapter.id,
         order,
         ...flip
+    }));
+    // The question's own id is stored as questionId: `id` is the table key.
+    (chapter.written || []).forEach(({ id: questionId, ...question }, order) => items.push({
+        ...question,
+        id: courseContentId(courseId, `written-${chapter.id}`, order),
+        type: "course-content",
+        contentType: "written",
+        courseId,
+        chapterId: chapter.id,
+        order,
+        questionId
     }));
     return items;
 }
@@ -1004,6 +1034,7 @@ async function handleRequest(event) {
 
             const chapters = hydrateCourse(course, ...(await cachedItemsAndIndex())).chapters;
             const chapter = normalizeChapter(body);
+            chapter.written ||= [];
             if (chapters.some(ch => String(ch.id) === chapter.id)) {
                 return {
                     statusCode: 409,
@@ -1063,6 +1094,7 @@ async function handleRequest(event) {
             const chapter = normalizeChapter(body, chapterId);
             // Older admin pages don't send the lesson; keep the saved one.
             if (chapter.lesson === undefined) chapter.lesson = chapters[idx].lesson || "";
+            if (chapter.written === undefined) chapter.written = chapters[idx].written || [];
             chapters[idx] = chapter;
             if (isLegacyCourse(course)) {
                 await replaceCourseContent(courseId, chapters);
@@ -1162,15 +1194,19 @@ async function handleRequest(event) {
         }
 
         const course = normalizeCourse(body);
-        if (course.chapters.some(ch => ch.lesson === undefined)) {
+        // Anything an older admin page or script didn't send is kept as saved.
+        if (course.grading === undefined || course.chapters.some(ch => ch.lesson === undefined || ch.written === undefined)) {
             const existingCourse = await getCourseById(course.id);
             const existingChapters = existingCourse
                 ? hydrateCourse(existingCourse, ...(await cachedItemsAndIndex())).chapters
                 : [];
-            const lessonsById = new Map(existingChapters.map(ch => [String(ch.id), ch.lesson || ""]));
+            const savedById = new Map(existingChapters.map(ch => [String(ch.id), ch]));
             for (const chapter of course.chapters) {
-                if (chapter.lesson === undefined) chapter.lesson = lessonsById.get(String(chapter.id)) || "";
+                const saved = savedById.get(String(chapter.id));
+                if (chapter.lesson === undefined) chapter.lesson = saved?.lesson || "";
+                if (chapter.written === undefined) chapter.written = saved?.written || [];
             }
+            if (course.grading === undefined && existingCourse?.grading) course.grading = existingCourse.grading;
         }
         await replaceCourseContent(course.id, course.chapters);
         await db.send(new PutCommand({ TableName: TABLE, Item: courseMetadata(course) }));
@@ -1214,6 +1250,8 @@ exports._test = {
     validateMcq,
     validateLesson,
     normalizeChapter,
+    normalizeCourse,
+    chapterItems,
     buildContentIndex,
     hydrateCourse,
     summarizeCourse

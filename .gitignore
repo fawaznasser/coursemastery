@@ -7,3 +7,4 @@ backend/local-api.err.log
 backend/local-ca.pem
 frontend/*.log
 frontend/styles.css
+frontend/vendor/pyodide/

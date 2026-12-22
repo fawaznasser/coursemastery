@@ -541,7 +541,8 @@
             const chapters = Array.isArray(course.chapters) ? course.chapters : [];
             const mcq = chapters.reduce((n, c) => n + (Array.isArray(c.mcqs) ? c.mcqs.length : (Number(c.mcqCount) || 0)), 0);
             const flip = chapters.reduce((n, c) => n + (Array.isArray(c.flips) ? c.flips.length : (Number(c.flipCount) || 0)), 0);
-            return { chapters: chapters.length, mcq, flip };
+            const written = chapters.reduce((n, c) => n + (Array.isArray(c.written) ? c.written.length : (Number(c.writtenCount) || 0)), 0);
+            return { chapters: chapters.length, mcq, flip, written };
         }
 
         // Full chapters (with questions) for one course, cached for this browser
@@ -669,6 +670,68 @@
                     back: flip?.back || ""
                 }));
             });
+        }
+
+        // ---- Written and coding questions (written-view.js, loaded when needed).
+        let writtenModule = null;
+        let writtenView = null;
+
+        function scopedWritten(course) {
+            return scopedChapters(course).flatMap((chapter, index) => (Array.isArray(chapter?.written) ? chapter.written : []).map(q => ({
+                ...q,
+                key: `${chapterId(chapter, index)}:${q.id}`,
+                chapterName: chapter?.name || `Chapter ${index + 1}`
+            })));
+        }
+
+        function writtenScoresKey() {
+            return `cm-written-scores:${selectedCourse?.id}`;
+        }
+
+        // Best mark per question: the account's copy plus any this browser kept
+        // when a save failed.
+        function writtenScores() {
+            let local = {};
+            try { local = JSON.parse(localStorage.getItem(writtenScoresKey()) || "{}") || {}; } catch {}
+            const merged = { ...local };
+            for (const [key, pct] of Object.entries(progressRecord?.writtenScores || {})) merged[key] = Math.max(merged[key] || 0, pct);
+            return merged;
+        }
+
+        async function saveWrittenScore(question, result) {
+            const scores = writtenScores();
+            const pct = Math.max(scores[question.key] || 0, result.pct);
+            try { localStorage.setItem(writtenScoresKey(), JSON.stringify({ ...scores, [question.key]: pct })); } catch {}
+            pendingAnswerCount += 1;
+            if (pendingAnswerCount >= 10) flushAnswerCount();
+            const courseId = selectedCourse.id;
+            try {
+                const saved = await API.saveProgress(courseId, { writtenScore: { key: question.key, pct } });
+                if (saved && selectedCourse?.id === courseId) progressRecord = saved;
+            } catch (err) {
+                console.warn("Written mark saved in this browser only:", err);
+            }
+        }
+
+        async function mountWritten() {
+            const root = selectedBox.querySelector("[data-written-root]");
+            if (!root) return;
+            try {
+                writtenModule ||= await import("./written-view.js?v=W1");
+            } catch (err) {
+                console.error("WRITTEN QUESTIONS LOAD ERROR:", err);
+                root.textContent = "Written questions could not be loaded. Refresh the page to try again.";
+                return;
+            }
+            writtenView ||= writtenModule.createWrittenView({
+                courseId: selectedCourse.id,
+                grading: selectedCourse.grading,
+                rich: { block: richBlock, inline: richInline },
+                questions: () => scopedWritten(selectedCourse),
+                best: key => writtenScores()[key],
+                onMarked: saveWrittenScore
+            });
+            if (root.isConnected) writtenView.mount(root);
         }
 
         function chapterReferences(course) {
@@ -1073,7 +1136,7 @@
             }
             // Keep the student's mistake list and lesson checklists.
             progressRecord = progressRecord && !guestMode
-                ? { mistakes: progressRecord.mistakes, lessonChecks: progressRecord.lessonChecks }
+                ? { mistakes: progressRecord.mistakes, lessonChecks: progressRecord.lessonChecks, writtenScores: progressRecord.writtenScores }
                 : null;
             renderSelected();
             await saveProgress();
@@ -1114,7 +1177,7 @@
                     <a class="block rounded-lg border p-3 transition ${isSelected ? "border-blue-400 bg-blue-50 shadow-card" : "border-slate-200 bg-white hover:border-blue-300 hover:bg-blue-50/70"}" href="${courseHref}">
                         <div class="mb-1 text-sm font-extrabold text-slate-900">${esc(c.name || "(untitled)")}</div>
                         <div class="font-mono text-[11px] font-medium text-cyan-700">ID ${esc(c.id || "n/a")}</div>
-                        <div class="mt-2 text-xs font-semibold text-slate-600">${x.chapters} chapters | ${x.mcq} MCQs | ${x.flip} cards</div>
+                        <div class="mt-2 text-xs font-semibold text-slate-600">${x.chapters} chapters | ${x.mcq} MCQs | ${x.flip} cards${x.written ? ` | ${x.written} written` : ""}</div>
                     </a>
                 `;
             }).join("");
@@ -1221,6 +1284,7 @@
 
         function wireActions() {
             hydrateLessonChecks();
+            mountWritten();
             const chapterSelect = selectedBox.querySelector("[data-chapter-select]");
             if (chapterSelect) {
                 chapterSelect.onchange = async () => {
@@ -1256,7 +1320,7 @@
             selectedBox.querySelectorAll("[data-view]").forEach((btn) => {
                 btn.onclick = () => {
                     const view = btn.getAttribute("data-view");
-                    studyView = view === "memory" || view === "lesson" ? view : "assessment";
+                    studyView = view === "memory" || view === "lesson" || view === "written" ? view : "assessment";
                     flipCardRevealed = false;
                     renderSelected();
                 };
@@ -1376,6 +1440,7 @@
                         <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
                             <button type="button" data-view="lesson" class="rounded-full border px-3 py-1 text-[11px] font-extrabold uppercase tracking-[0.16em] ${studyView === "lesson" ? "border-emerald-600 bg-emerald-600 text-white" : "border-emerald-200 bg-white text-emerald-800"}">Lesson</button>
                             <button type="button" data-view="assessment" class="rounded-full border px-3 py-1 text-[11px] font-extrabold uppercase tracking-[0.16em] ${studyView === "assessment" ? "border-cyan-600 bg-cyan-600 text-white" : "border-cyan-200 bg-white text-cyan-800"}">Questions</button>
+                            ${x.written ? `<button type="button" data-view="written" class="rounded-full border px-3 py-1 text-[11px] font-extrabold uppercase tracking-[0.16em] ${studyView === "written" ? "border-indigo-600 bg-indigo-600 text-white" : "border-indigo-200 bg-white text-indigo-800"}">Written</button>` : ""}
                             ${guestMode ? "" : `<button type="button" data-view="memory" class="rounded-full border px-3 py-1 text-[11px] font-extrabold uppercase tracking-[0.16em] ${studyView === "memory" ? "border-violet-600 bg-violet-600 text-white" : "border-violet-200 bg-white text-violet-800"}">Flip Cards</button>`}
                         </div>
                     </div>
@@ -1424,7 +1489,12 @@
                         </section>
                     ` : ""}
 
-                    ${studyView === "lesson" ? renderLessonView() : studyView === "assessment" ? `
+                    ${studyView === "lesson" ? renderLessonView() : studyView === "written" ? `
+                        <section class="rounded-xl border border-indigo-200 bg-gradient-to-b from-indigo-50/80 to-white p-4 shadow-card">
+                            <h3 class="mb-3 text-lg font-extrabold text-slate-950">Written questions</h3>
+                            <div data-written-root class="text-sm font-medium text-slate-600">Loading...</div>
+                        </section>
+                    ` : studyView === "assessment" ? `
                         <div class="mb-5 rounded-lg border border-blue-100 bg-blue-50 p-3">
                             <div class="mb-2 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                                 <span class="text-sm font-extrabold text-blue-950">${reviewMistakes ? "Reviewing your mistakes" : "Assessment Progress"}</span>
