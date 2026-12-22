@@ -96,3 +96,24 @@ test("keeps the best written mark", async () => {
     DynamoDBDocumentClient.prototype.send = send;
     assert.match(progress._test.validateProgress({ writtenScore: { key: "a", pct: 120 } }), /0-100/);
 });
+
+test("activity is only recorded for real courses and chapters", async () => {
+    table.clear();
+    const seen = [];
+    const send = DynamoDBDocumentClient.prototype.send;
+    DynamoDBDocumentClient.prototype.send = async function (c) {
+        if (c.constructor.name === "UpdateCommand") { seen.push(c.input.Key.id); return {}; }
+        return send.call(this, c);
+    };
+    await call("POST", "/courses", { id: "C 1", name: "Course", description: "", chapters: [{ id: "a", name: "Chapter 1" }] });
+    const act = async body => (await handler({ httpMethod: "POST", path: "/activity", body: JSON.stringify(body), requestContext: { authorizer: { claims: { sub: "u" } } } })).statusCode;
+    assert.equal(await act({ event: "visit" }), 204);
+    assert.equal(await act({ event: "course", courseId: "C 1" }), 204);
+    assert.equal(await act({ event: "chapter", courseId: "C 1", chapterId: "a" }), 204);
+    seen.length = 0;
+    assert.equal(await act({ event: "course", courseId: "made up" }), 404);
+    assert.equal(await act({ event: "chapter", courseId: "C 1", chapterId: "zzz" }), 404);
+    assert.equal(await act({ event: "answers", courseId: "__site_settings__", count: 1 }), 404);
+    assert.equal(seen.length, 0);
+    DynamoDBDocumentClient.prototype.send = send;
+});

@@ -8,3 +8,4 @@ backend/local-ca.pem
 frontend/*.log
 frontend/styles.css
 frontend/vendor/pyodide/
+frontend/dist/

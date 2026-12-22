@@ -838,6 +838,21 @@ async function handleRequest(event) {
                     body: JSON.stringify({ message: activityError })
                 };
             }
+            // Only count courses and chapters that exist, so nobody can fill the
+            // stats with made-up names.
+            if (body.event !== "visit") {
+                const courseId = body.courseId.trim();
+                const known = body.event === "chapter"
+                    ? await getCourseById(courseContentId(courseId, "chapter", body.chapterId.trim()))
+                    : await getCourseById(courseId);
+                if (!known || (body.event !== "chapter" && !isCourseItem(known))) {
+                    return {
+                        statusCode: 404,
+                        headers: { ...cors(), "Content-Type": "application/json" },
+                        body: JSON.stringify({ message: "Course or chapter not found" })
+                    };
+                }
+            }
             try {
                 await stats.recordActivity(db, FEEDBACK_TABLE, u.sub, body);
             } catch (err) {

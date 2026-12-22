@@ -7,7 +7,12 @@ module.exports.user = function (event) {
 };
 
 module.exports.admin = function (u) {
-    if (!u["cognito:groups"]?.includes("admin")) {
+    // API Gateway sends the groups as text ("admin" or "admin,staff"), so match
+    // the whole name: a group called "nonadmin" must not count.
+    const groups = Array.isArray(u["cognito:groups"])
+        ? u["cognito:groups"]
+        : String(u["cognito:groups"] || "").replace(/[[\]]/g, "").split(/[\s,]+/);
+    if (!groups.includes("admin")) {
         throw "Forbidden";
     }
 };

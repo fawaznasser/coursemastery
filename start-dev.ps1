@@ -79,7 +79,7 @@ $FrontendErr = Join-Path $FrontendDir "frontend.err.log"
 Remove-Item $BackendOut, $BackendErr, $FrontendOut, $FrontendErr -ErrorAction SilentlyContinue
 
 $Backend = Start-Process -FilePath $NodeCmd.Source -ArgumentList "local-api.js" -WorkingDirectory $BackendDir -WindowStyle Hidden -RedirectStandardOutput $BackendOut -RedirectStandardError $BackendErr -PassThru
-$Frontend = Start-Process -FilePath $PythonCmd.Source -ArgumentList "-m", "http.server", $FrontendPort -WorkingDirectory $FrontendDir -WindowStyle Hidden -RedirectStandardOutput $FrontendOut -RedirectStandardError $FrontendErr -PassThru
+$Frontend = Start-Process -FilePath $PythonCmd.Source -ArgumentList "-m", "http.server", $FrontendPort, "--bind", "127.0.0.1" -WorkingDirectory $FrontendDir -WindowStyle Hidden -RedirectStandardOutput $FrontendOut -RedirectStandardError $FrontendErr -PassThru
 
 Start-Sleep -Seconds 2
 

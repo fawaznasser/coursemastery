@@ -1,5 +1,5 @@
 [build]
-publish = "frontend"
+publish = "frontend/dist"
 command = "npm --prefix frontend ci && npm --prefix frontend run build"
 
 [build.environment]

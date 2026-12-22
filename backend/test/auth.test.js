@@ -66,3 +66,9 @@ test("feedback deletion rejects invalid ids before database access", async () =>
 
     assert.equal(response.statusCode, 400);
 });
+
+test("admin needs the exact group name", () => {
+    const { admin } = require("../auth");
+    for (const groups of ["admin", "staff,admin", "[admin staff]", ["admin"]]) assert.doesNotThrow(() => admin({ "cognito:groups": groups }));
+    for (const groups of [undefined, "", "nonadmin", "admins", ["nonadmin"]]) assert.throws(() => admin({ "cognito:groups": groups }));
+});

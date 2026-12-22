@@ -151,17 +151,15 @@ export async function parseAuth() {
         throw new Error(`Cognito auth error: ${error}`);
     }
 
-    // Backward compatibility if implicit grant token exists in hash.
-    if (!code && window.location.hash) {
-        const hash = new URLSearchParams(window.location.hash.substring(1));
-        const idToken = hash.get("id_token");
-        if (idToken) {
-            localStorage.setItem(STORAGE.idToken, idToken);
-            localStorage.removeItem(STORAGE.expiresAt);
-        }
-        window.location.hash = "";
-        return;
+    // Tokens are only accepted through the code exchange below. A token in the
+    // address could come from someone else's link, so it is never used.
+    if (/(?:^#|&)(?:id_token|access_token)=/.test(window.location.hash)) {
+        window.history.replaceState({}, document.title, url.pathname + url.search);
     }
+
+    // Left by older versions of the site and never needed.
+    localStorage.removeItem(STORAGE.accessToken);
+    localStorage.removeItem(STORAGE.refreshToken);
 
     if (!code) return;
 
@@ -204,10 +202,6 @@ export async function parseAuth() {
     }
 
     localStorage.setItem(STORAGE.idToken, tokens.id_token);
-    localStorage.setItem(STORAGE.accessToken, tokens.access_token || "");
-    if (tokens.refresh_token) {
-        localStorage.setItem(STORAGE.refreshToken, tokens.refresh_token);
-    }
     if (typeof tokens.expires_in === "number") {
         localStorage.setItem(STORAGE.expiresAt, String(Date.now() + (tokens.expires_in * 1000)));
     }

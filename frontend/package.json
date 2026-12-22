@@ -2,7 +2,7 @@
   "name": "coursemastery-frontend",
   "private": true,
   "scripts": {
-    "build": "node scripts/copy-pyodide.mjs && tailwindcss -i ./styles.input.css -o ./styles.css --minify",
+    "build": "node scripts/copy-pyodide.mjs && tailwindcss -i ./styles.input.css -o ./styles.css --minify && node scripts/build-site.mjs",
     "test": "node --test test/*.test.mjs"
   },
   "devDependencies": {
