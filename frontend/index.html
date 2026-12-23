@@ -1452,10 +1452,10 @@
             pendingAnswerCount += 1;
             if (pendingAnswerCount >= 10) flushAnswerCount();
             activity?.add(1, [{ key: activityKey(q.key), correct, level }]);
-            renderSelected();
+            keepQuestionInPlace(renderSelected);
             await saveProgress({ mistakes: { chapterId: q.chapterId, keys: mistakeKeys }, answer: { chapterId: q.chapterId, correct } });
             if (!correct) checkPolish(q.chapterId);
-            renderSelected();
+            keepQuestionInPlace(renderSelected);
             updateStats();
             showFeedbackPrompt(false);
         }
@@ -1468,13 +1468,28 @@
             showQuestionTop();
         }
 
-        // A long explanation leaves the page scrolled past the next question.
+        // Redrawing (after an answer, or when a slow save finishes) must not
+        // move the question the student is looking at.
+        function keepQuestionInPlace(draw) {
+            const topOf = () => selectedBox.querySelector("[data-question-card]")?.getBoundingClientRect().top;
+            const before = topOf();
+            const focused = document.activeElement?.matches?.("[data-question-card]");
+            draw();
+            const after = topOf();
+            if (before !== undefined && after !== undefined && Math.abs(after - before) > 1) window.scrollBy({ top: after - before, behavior: "instant" });
+            if (focused) selectedBox.querySelector("[data-question-card]")?.focus({ preventScroll: true });
+        }
+
+        // Every new question starts at the same place: the top of the screen.
         function showQuestionTop() {
             const card = selectedBox.querySelector("[data-question-card]");
             if (!card) return;
             card.focus({ preventScroll: true });
-            const { top } = card.getBoundingClientRect();
-            if (top < 0 || top > window.innerHeight * 0.5) card.scrollIntoView({ block: "start" });
+            // On a short page, leave room below so the question can still reach the top.
+            selectedBox.style.paddingBottom = "0px";
+            const below = document.documentElement.scrollHeight - (card.getBoundingClientRect().top + window.scrollY);
+            selectedBox.style.paddingBottom = `${Math.max(0, Math.ceil(window.innerHeight - below))}px`;
+            card.scrollIntoView({ block: "start", behavior: "instant" });
         }
 
         // Keys: 1 to 9 picks an answer, Enter goes to the next question.
@@ -1696,6 +1711,7 @@
             selectedBox.querySelectorAll("[data-view]").forEach((btn) => {
                 btn.onclick = () => {
                     const view = btn.getAttribute("data-view");
+                    selectedBox.style.paddingBottom = "";
                     studyView = view === "memory" || view === "lesson" || view === "written" || view === "speed" ? view : "assessment";
                     renderSelected();
                 };
