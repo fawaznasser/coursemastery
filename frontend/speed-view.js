@@ -16,7 +16,7 @@ export function shuffled(list, random = Math.random) {
 
 const typing = el => Boolean(el?.closest?.("input, textarea, select, [contenteditable]"));
 
-// ctx: { esc, rich(text), inline(text), questions(), best(), onDone(score, answers) }
+// ctx: { esc, rich(text), inline(text), optionTexts(options), number(i), questions(), best(), onDone(score, answers) }
 export function createSpeedView(ctx) {
     let root = null;
     let run = null; // { deck, at, endsAt, right, answers, wrongPick }
@@ -98,10 +98,10 @@ export function createSpeedView(ctx) {
             <div class="mb-4 h-2 overflow-hidden rounded bg-orange-100"><div data-speed-bar class="h-full bg-orange-600" style="width:${Math.max(0, (run.endsAt - Date.now()) / ROUND_MS * 100)}%"></div></div>
             <div class="mb-3 text-xl font-extrabold text-slate-950">${ctx.rich(q.question.replace(/^In your head: /, ""))}</div>
             <div class="grid gap-2 sm:grid-cols-2">
-                ${q.options.map((option, i) => {
+                ${ctx.optionTexts(q.options).map((option, i) => {
                     const tone = wrong === null ? "border-slate-300 bg-white text-slate-900 hover:border-orange-600 hover:bg-orange-50"
                         : i === q.answerIndex ? "border-emerald-500 bg-emerald-50 text-emerald-950" : i === wrong ? "border-rose-500 bg-rose-50 text-rose-950" : "border-slate-200 bg-slate-50 text-slate-600";
-                    return `<button type="button" data-speed-pick="${i}" ${wrong === null ? "" : "disabled"} class="min-h-12 rounded-lg border px-3 py-2.5 text-left text-base font-bold ${tone}">${ctx.inline(option)}${wrong !== null && i === q.answerIndex ? " ✓" : wrong === i ? " ✗" : ""}</button>`;
+                    return `<button type="button" data-speed-pick="${i}" ${wrong === null ? "" : "disabled"} class="flex min-h-12 items-center gap-3 rounded-lg border px-3 py-2.5 text-left text-base font-bold ${tone}">${ctx.number(i)}<span class="min-w-0 flex-1">${ctx.inline(option)}</span>${wrong !== null && i === q.answerIndex ? " ✓" : wrong === i ? " ✗" : ""}</button>`;
                 }).join("")}
             </div>`;
     }
@@ -119,7 +119,7 @@ export function createSpeedView(ctx) {
                 <ul class="mt-2 space-y-2">${missed.map(q => `
                     <li class="rounded-lg border border-slate-200 bg-white p-3 text-sm">
                         <div class="font-bold text-slate-950">${ctx.rich(q.question.replace(/^In your head: /, ""))}</div>
-                        <div class="mt-1 font-bold text-emerald-800">${ctx.inline(q.options[q.answerIndex])}</div>
+                        <div class="mt-1 font-bold text-emerald-800">${ctx.inline(ctx.optionTexts(q.options)[q.answerIndex])}</div>
                         <div class="mt-1 font-medium text-slate-700">${ctx.rich(q.explanation)}</div>
                     </li>`).join("")}</ul>` : ""}`;
     }

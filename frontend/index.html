@@ -121,6 +121,10 @@
         .rich-text .katex-display { overflow-x: auto; overflow-y: hidden; padding: 0.2rem 0; }
         .rich-text hr { border-color: #e2e8f0; }
         .rich-inline .katex { font-size: 1.05em; }
+        /* Math is as bold as the text around it. */
+        .rich-text .katex { font-weight: inherit; }
+        .option-number { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 1.5rem; height: 1.5rem; border-radius: 0.375rem; border: 1px solid currentColor; font: 700 0.75rem/1 "IBM Plex Mono", monospace; opacity: 0.75; }
+        [data-question-card] { scroll-margin-top: 0.75rem; outline: none; }
         .lesson-body { font-size: 0.95rem; line-height: 1.7; color: #334155; }
         .rich-text li:has(> .task-box), .rich-text li:has(> label.task-item) { list-style: none; margin-left: -1.4em; }
         .rich-text .task-box::before { content: "\2610"; margin-right: 0.35em; }
@@ -427,6 +431,18 @@
             }
             return esc(value);
         }
+
+        // "$-5$" beside "5" would be shown in two different fonts. When every
+        // option is plain text or a bare number, show them all as plain text.
+        function optionTexts(options) {
+            const plain = options.map(option => {
+                const number = /^\s*\$\s*([-+\u2212]?)\s*(\d[\d,]*(?:\.\d+)?)\s*\$\s*$/.exec(String(option ?? ""));
+                return number ? number[1].replace("-", "\u2212") + number[2] : String(option ?? "").replace(/^\s*-(?=\d)/, "\u2212");
+            });
+            return plain.some(text => /[$\\]/.test(text)) ? options : plain;
+        }
+
+        const optionNumber = i => `<span class="option-number" aria-hidden="true">${i + 1}</span>`;
 
         // Plain-text preview for short lists (no images or formatting).
         function plainPreview(text) {
@@ -844,7 +860,7 @@
             const root = selectedBox.querySelector("[data-speed-root]");
             if (!root) return;
             try {
-                speedModule ||= await import("./speed-view.js?v=W4");
+                speedModule ||= await import("./speed-view.js?v=W6");
             } catch (err) {
                 console.error("SPEED ROUND LOAD ERROR:", err);
                 root.textContent = "The speed round could not be loaded. Refresh the page to try again.";
@@ -854,6 +870,8 @@
                 esc,
                 rich: richBlock,
                 inline: richInline,
+                optionTexts,
+                number: optionNumber,
                 questions: () => speedModule.speedQuestions(speedBank(selectedCourse)),
                 best: () => writtenScores()[speedKey()],
                 onDone: saveSpeedRound
@@ -1447,7 +1465,29 @@
             pickNextQuestion();
             renderSelected();
             updateStats();
+            showQuestionTop();
         }
+
+        // A long explanation leaves the page scrolled past the next question.
+        function showQuestionTop() {
+            const card = selectedBox.querySelector("[data-question-card]");
+            if (!card) return;
+            card.focus({ preventScroll: true });
+            const { top } = card.getBoundingClientRect();
+            if (top < 0 || top > window.innerHeight * 0.5) card.scrollIntoView({ block: "start" });
+        }
+
+        // Keys: 1 to 9 picks an answer, Enter goes to the next question.
+        document.addEventListener("keydown", event => {
+            if (event.defaultPrevented || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+            if (event.target?.closest?.("input, textarea, select, [contenteditable], [role=dialog], dialog") || !feedbackModal.classList.contains("hidden")) return;
+            if (event.key === "Enter" && event.target?.closest?.("button, a, video, summary")) return;
+            const button = event.key === "Enter" ? selectedBox.querySelector("[data-next-question]")
+                : /^[1-9]$/.test(event.key) ? selectedBox.querySelector(`[data-answer="${event.key - 1}"]`) : null;
+            if (!button) return;
+            event.preventDefault();
+            button.click();
+        });
 
         async function restartAssessment() {
             if (!selectedCourse) return;
@@ -1825,7 +1865,7 @@
 
                             ${polish && planModule ? planModule.polishHtml(polish.advice, selectedCourse.id, polish.chapterId, polish.chapterName) : ""}
                             ${q ? `
-                                <section class="mb-5 rounded-lg border border-blue-100 bg-blue-50/60 p-4">
+                                <section data-question-card tabindex="-1" class="mb-5 rounded-lg border border-blue-100 bg-blue-50/60 p-4">
                                     <div class="mb-3 flex flex-wrap items-center gap-2">
                                         <span class="rounded border px-2 py-0.5 text-xs font-bold ${levelBadge(q.difficulty)}">${q.difficulty.toUpperCase()}</span>
                                         <span class="text-xs font-bold text-blue-700">${esc(q.chapterName)}</span>
@@ -1833,7 +1873,7 @@
                                     </div>
                                     <div class="mb-3 text-lg font-extrabold text-slate-950">${richBlock(q.question)}</div>
                                     <div class="grid gap-2">
-                                        ${answerFeedback ? q.options.map((opt, i) => {
+                                        ${answerFeedback ? optionTexts(q.options).map((opt, i) => {
                                             const isCorrectAnswer = i === answerFeedback.correctIndex;
                                             const isWrongSelection = i === answerFeedback.selectedIndex && !answerFeedback.correct;
                                             const answerClass = isCorrectAnswer
@@ -1842,15 +1882,17 @@
                                                     ? "border-rose-400 border-l-rose-600 bg-rose-50 text-rose-950"
                                                     : "border-slate-200 border-l-slate-300 bg-slate-50 text-slate-600";
                                             return `
-                                                <div class="rounded-lg border border-l-4 p-2.5 text-left text-sm font-bold ${answerClass}">
-                                                    ${richInline(opt)}
-                                                    ${isCorrectAnswer ? `<span class="float-right text-[10px] font-extrabold uppercase tracking-wide">Correct</span>` : ""}
-                                                    ${isWrongSelection ? `<span class="float-right text-[10px] font-extrabold uppercase tracking-wide">Your answer</span>` : ""}
+                                                <div class="flex items-center gap-3 rounded-lg border border-l-4 p-2.5 text-left text-sm font-bold ${answerClass}">
+                                                    ${optionNumber(i)}
+                                                    <span class="min-w-0 flex-1">${richInline(opt)}</span>
+                                                    ${isCorrectAnswer ? `<span class="shrink-0 text-[10px] font-extrabold uppercase tracking-wide">Correct</span>` : ""}
+                                                    ${isWrongSelection ? `<span class="shrink-0 text-[10px] font-extrabold uppercase tracking-wide">Your answer</span>` : ""}
                                                 </div>
                                             `;
-                                        }).join("") : q.options.map((opt, i) => `
-                                                <button type="button" data-answer="${i}" class="answer-option rounded-lg border border-cyan-300 border-l-4 border-l-cyan-500 bg-white p-2.5 text-left text-sm font-bold text-slate-800 hover:border-blue-500 hover:border-l-blue-600 hover:bg-cyan-50">
-                                                    ${richInline(opt)}
+                                        }).join("") : optionTexts(q.options).map((opt, i) => `
+                                                <button type="button" data-answer="${i}" class="answer-option flex items-center gap-3 rounded-lg border border-cyan-300 border-l-4 border-l-cyan-500 bg-white p-2.5 text-left text-sm font-bold text-slate-800 hover:border-blue-500 hover:border-l-blue-600 hover:bg-cyan-50">
+                                                    ${optionNumber(i)}
+                                                    <span class="min-w-0 flex-1">${richInline(opt)}</span>
                                                 </button>
                                             `).join("")}
                                     </div>
@@ -1859,7 +1901,7 @@
                                             <div class="text-sm font-extrabold ${answerFeedback.correct ? "text-emerald-900" : "text-rose-900"}">
                                                 ${answerFeedback.correct ? "Correct answer" : "Incorrect answer"}
                                             </div>
-                                            <div class="mt-2 text-sm font-bold text-slate-900">Correct answer: ${richInline(q.options[answerFeedback.correctIndex] || "Not available")}</div>
+                                            <div class="mt-2 text-sm font-bold text-slate-900">Correct answer: ${richInline(optionTexts(q.options)[answerFeedback.correctIndex] || "Not available")}</div>
                                             ${!answerFeedback.correct && q.optionNotes[answerFeedback.selectedIndex] ? `
                                                 <div class="mt-3 rounded-lg border border-rose-200 bg-white p-3">
                                                     <div class="text-sm font-extrabold text-rose-900">Why your answer is wrong</div>
@@ -1874,6 +1916,7 @@
                                             </button>
                                         </div>
                                     ` : ""}
+                                    <p class="mt-3 hidden text-xs font-medium text-slate-600 md:block">${answerFeedback ? "Press Enter for the next question." : `Keys: 1 to ${q.options.length} to answer.`}</p>
                                     ${guestMode ? "" : `<button type="button" data-report-mcq class="mt-3 text-xs font-bold text-slate-600 underline hover:text-slate-900">Report a problem with this question</button>`}
                                 </section>
                             ` : reviewMistakes ? `
