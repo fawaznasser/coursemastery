@@ -71,7 +71,28 @@ function logActivity(activity) {
     }
 }
 
+// Like request, but the error carries the HTTP status and the server's message.
+async function call(path, method = "GET", body, keepalive = false) {
+    const token = localStorage.getItem("idToken");
+    const res = await fetch(API_BASE + path, {
+        method,
+        keepalive,
+        headers: { "Authorization": `Bearer ${token}`, "Content-Type": "application/json" },
+        body: body ? JSON.stringify(body) : undefined
+    });
+    const answer = await res.json().catch(() => ({}));
+    if (!res.ok) throw Object.assign(new Error(answer?.message || `HTTP ${res.status}`), { status: res.status });
+    return answer;
+}
+
 export const API = {
+    // The student's own page: study days, plans and this week's leaderboard.
+    getMe: (day) => call(`/progress/__me__?day=${encodeURIComponent(day)}`),
+    saveMe: (change, keepalive) => call("/progress/__me__", "POST", change, keepalive),
+    getBoard: (day) => call(`/progress/__board__?day=${encodeURIComponent(day)}`),
+    saveBoard: (change) => call("/progress/__board__", "POST", change),
+    sendReport: (report) => call("/activity", "POST", { ...report, event: "report" }),
+    getReports: () => call("/feedback?type=report"),
     uploadMedia,
     logActivity,
     getStats: (days = 30) => request(`/stats?days=${encodeURIComponent(days)}`),

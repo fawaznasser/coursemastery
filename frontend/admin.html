@@ -283,6 +283,16 @@
                         <div class="rounded-lg border border-dashed border-emerald-300 bg-white p-3 text-xs font-semibold text-slate-500">Loading usage...</div>
                     </div>
                 </section>
+                <section class="mb-4 rounded-lg border border-rose-200 bg-rose-50/60 p-4">
+                    <div class="mb-3 flex items-center justify-between gap-3">
+                        <div>
+                            <h2 class="text-lg font-extrabold text-rose-950">Reported questions</h2>
+                            <p class="text-xs font-semibold text-rose-800">Sent by students with "Report a problem". Reports are anonymous. Questions reported most come first.</p>
+                        </div>
+                        <button id="refreshReportsBtn" type="button" class="rounded-lg border border-rose-300 bg-white px-3 py-2 text-xs font-bold text-rose-800 hover:bg-rose-100">Refresh</button>
+                    </div>
+                    <div id="reportsBox" class="space-y-2 text-xs font-semibold text-slate-600">Loading reports...</div>
+                </section>
                 <section class="mb-4 rounded-lg border border-violet-200 bg-violet-50/60 p-4">
                     <div class="mb-3 flex items-center justify-between gap-3">
                         <div>
@@ -301,7 +311,7 @@
 
     <script type="module">
         import { parseAuth, getUser, isAdmin, login } from "./auth.js?v=AUTH20";
-        import { API } from "./api.js?v=AUTH19";
+        import { API } from "./api.js?v=W5";
 
         await parseAuth();
         const user = getUser();
@@ -388,7 +398,8 @@
                 options: ["", "", "", ""],
                 answerIndex: 0,
                 difficulty: "easy",
-                explanation: ""
+                explanation: "",
+                optionNotes: ["", "", "", ""]
             };
         }
         function createEmptyFlipDraft() {
@@ -581,7 +592,7 @@
             if (!ch) return;
             let editorModule;
             try {
-                [editorModule] = await Promise.all([import("./written-editor.js?v=W3"), ensureRichText()]);
+                [editorModule] = await Promise.all([import("./written-editor.js?v=W5"), ensureRichText()]);
             } catch (err) {
                 console.error("WRITTEN EDITOR LOAD ERROR:", err);
                 status.textContent = "The written question editor could not be loaded.";
@@ -728,6 +739,13 @@
                                     </select>
                                 </div>
                                 <textarea data-mcq-explanation="${esc(ch.id)}" class="field w-full rounded border border-slate-200 px-2 py-2 text-xs" rows="3" placeholder="Explain why the correct answer is correct (Markdown, $LaTeX$, images and videos allowed)">${esc(ch.ui.mcqDraft.explanation || "")}</textarea>
+                                <details class="rounded border border-slate-200 bg-white p-2" ${ch.ui.mcqDraft.optionNotes?.some(Boolean) ? "open" : ""}>
+                                    <summary class="cursor-pointer text-xs font-bold text-slate-700">Why each wrong option is wrong (optional)</summary>
+                                    <p class="mt-1 text-[11px] font-medium text-slate-600">A student who picks that option sees its note. Leave the correct option's box empty.</p>
+                                    <div class="mt-2 grid gap-2 sm:grid-cols-2">
+                                        ${[0, 1, 2, 3].map(i => `<textarea data-mcq-note="${esc(ch.id)}:${i}" aria-label="Note for option ${i + 1}" maxlength="600" rows="2" class="field rounded border border-slate-200 px-2 py-1.5 text-xs" placeholder="Option ${i + 1}: the mistake behind it">${esc(ch.ui.mcqDraft.optionNotes?.[i] || "")}</textarea>`).join("")}
+                                    </div>
+                                </details>
                                 <div data-mcq-preview="${esc(ch.id)}" class="hidden rounded border border-blue-200 bg-white p-3 text-sm"></div>
                                 <div class="flex flex-wrap gap-2">
                                     <button type="button" data-save-mcq="${esc(ch.id)}" class="rounded border border-blue-700 bg-blue-600 px-2 py-1 text-xs font-bold text-white hover:bg-blue-700">${ch.ui.editingMcqIndex === null ? "Save MCQ" : "Update MCQ"}</button>
@@ -769,6 +787,7 @@
                                 <div class="min-w-0">
                                     <div>MCQ ${i + 1} <span class="ml-1 rounded px-1.5 py-0.5 ${diffClass(m.difficulty || "easy")}">${esc(m.difficulty || "easy")}</span> ${esc(m.question)}</div>
                                     ${m.explanation ? `<div class="mt-1 text-[11px] font-medium text-slate-600">Explanation: ${esc(m.explanation)}</div>` : ""}
+                                    ${m.optionNotes?.some(Boolean) ? `<div class="mt-1 text-[11px] font-medium text-slate-600">Notes on wrong options: ${m.optionNotes.filter(Boolean).length}</div>` : ""}
                                 </div>
                                 <div class="flex shrink-0 gap-1">
                                     <button type="button" class="rounded border border-blue-300 bg-white px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-blue-700 hover:bg-blue-50" data-edit-mcq="${esc(ch.id)}:${i}">Edit</button>
@@ -898,7 +917,9 @@
 
                     const difficulty = String(difficultySelect?.value || "easy");
                     const explanation = explanationInput?.value.trim() || "";
-                    const mcq = { question, options, answerIndex, difficulty, explanation };
+                    const noteAt = i => chaptersBox.querySelector(`[data-mcq-note="${id}:${i}"]`)?.value.trim() || "";
+                    const optionNotes = optionEntries.map(entry => (entry.originalIndex === idx ? "" : noteAt(entry.originalIndex)));
+                    const mcq = { question, options, answerIndex, difficulty, explanation, ...(optionNotes.some(Boolean) ? { optionNotes } : {}) };
                     const wasEditing = Boolean(ch.ui.editingMcqIndex !== null && ch.mcqs[ch.ui.editingMcqIndex]);
                     if (wasEditing) {
                         ch.mcqs[ch.ui.editingMcqIndex] = mcq;
@@ -956,7 +977,8 @@
                         difficulty: ["easy", "medium", "hard"].includes(String(mcq.difficulty || "").toLowerCase())
                             ? String(mcq.difficulty).toLowerCase()
                             : "easy",
-                        explanation: mcq.explanation || ""
+                        explanation: mcq.explanation || "",
+                        optionNotes: [0, 1, 2, 3].map(i => mcq.optionNotes?.[i] || "")
                     };
                     ch.ui.editingMcqIndex = index;
                     ch.ui.showMcqEditor = true;
@@ -1224,7 +1246,8 @@
                         options: Array.isArray(m.options) ? m.options : [],
                         answerIndex: Number.isInteger(m.answerIndex) ? m.answerIndex : 0,
                         difficulty: ["easy", "medium", "hard"].includes(String(m.difficulty || "").toLowerCase()) ? String(m.difficulty).toLowerCase() : "easy",
-                        explanation: typeof m.explanation === "string" ? m.explanation : ""
+                        explanation: typeof m.explanation === "string" ? m.explanation : "",
+                        ...(Array.isArray(m.optionNotes) ? { optionNotes: m.optionNotes } : {})
                     }))
                     : [],
                 flips: Array.isArray(ch.flips) ? ch.flips : [],
@@ -1391,6 +1414,94 @@
         }
 
         refreshFeedbackBtn.onclick = loadFeedbackResponses;
+
+        // ---- Reported questions
+        const reportsBox = document.getElementById("reportsBox");
+        const refreshReportsBtn = document.getElementById("refreshReportsBtn");
+        const REPORT_REASONS = { wrong: "marked answer is wrong", unclear: "unclear or typo", display: "doesn't show properly", other: "something else" };
+
+        async function loadReports() {
+            refreshReportsBtn.disabled = true;
+            try {
+                const items = (await API.getReports()).filter(r => r.type === "report");
+                const groups = new Map();
+                for (const r of items) groups.set(r.group, [...(groups.get(r.group) || []), r]);
+                renderReports([...groups.values()].sort((a, b) => b.length - a.length || b[0].submittedAt.localeCompare(a[0].submittedAt)));
+            } catch (err) {
+                console.error("REPORTS LOAD ERROR:", err);
+                reportsBox.textContent = "The reports could not be loaded.";
+            } finally {
+                refreshReportsBtn.disabled = false;
+            }
+        }
+
+        function renderReports(groups) {
+            if (!groups.length) { reportsBox.textContent = "No open reports."; return; }
+            const button = "rounded-lg border px-2.5 py-1.5 text-xs font-bold";
+            reportsBox.innerHTML = groups.map((list, i) => {
+                const r = list[0];
+                const reasons = Object.keys(REPORT_REASONS).map(k => [k, list.filter(x => x.reason === k).length]).filter(([, n]) => n);
+                return `
+                    <article class="rounded-lg border border-rose-200 bg-white p-3 shadow-sm">
+                        <div class="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-600">
+                            <span class="rounded bg-rose-600 px-2 py-0.5 text-white">${list.length === 1 ? "1 student" : `${list.length} students`}</span>
+                            <span>${esc(r.courseId)}, ${esc(allCourses.find(c => c.id === r.courseId)?.chapters?.find(ch => String(ch.id) === r.chapterId)?.name || r.chapterId)}</span>
+                            <span>${{ mcq: "MCQ", written: "Written question", card: "Flip card" }[r.kind] || ""}</span>
+                        </div>
+                        <div class="mt-2 whitespace-pre-wrap break-words text-sm font-bold text-slate-950">${esc(r.question)}</div>
+                        <div class="mt-1 text-xs font-bold text-rose-800">${reasons.map(([k, n]) => `${esc(REPORT_REASONS[k])}${list.length > 1 ? ` (${n})` : ""}`).join(", ")}</div>
+                        ${list.filter(x => x.note).map(x => `<div class="mt-1 whitespace-pre-wrap break-words border-l-4 border-slate-200 pl-2 text-sm font-medium text-slate-800">${esc(x.note)}</div>`).join("")}
+                        <div class="mt-3 flex flex-wrap gap-2">
+                            <button type="button" data-report-edit="${i}" class="${button} border-blue-700 bg-blue-600 text-white hover:bg-blue-700">Find and edit</button>
+                            <button type="button" data-report-done="${i}" class="${button} border-slate-300 bg-white text-slate-700 hover:bg-slate-50">Done, clear it</button>
+                        </div>
+                    </article>`;
+            }).join("");
+            reportsBox.querySelectorAll("[data-report-done]").forEach(btn => {
+                btn.onclick = async () => {
+                    btn.disabled = true;
+                    try {
+                        for (const r of groups[btn.getAttribute("data-report-done")]) await API.deleteFeedback(r.id);
+                    } catch (err) {
+                        console.error("REPORT CLEAR ERROR:", err);
+                        status.textContent = "Failed to clear the report.";
+                    }
+                    loadReports();
+                };
+            });
+            reportsBox.querySelectorAll("[data-report-edit]").forEach(btn => {
+                btn.onclick = () => openReported(groups[btn.getAttribute("data-report-edit")][0]);
+            });
+        }
+
+        // Opens the course at the reported question, in its editor when it has one.
+        async function openReported(r) {
+            const course = allCourses.find(c => c.id === r.courseId);
+            if (!course) { status.textContent = "That course doesn't exist any more."; return; }
+            status.textContent = `Loading ${course.name || course.id}...`;
+            try {
+                setEditMode(await loadCourseForEditing(course));
+            } catch (err) {
+                console.error("LOAD COURSE ERROR:", err);
+                status.textContent = "Failed to load course.";
+                return;
+            }
+            const ch = chapters.find(x => String(x.id) === r.chapterId);
+            const same = text => String(text || "").trim().slice(0, 400) === r.question;
+            const index = !ch ? -1 : r.kind === "mcq" ? ch.mcqs.findIndex(m => same(m.question))
+                : r.kind === "written" ? ch.written.findIndex(w => same(w.prompt || w.parts?.[0]?.prompt))
+                    : ch.flips.findIndex(f => same(`${f.front} → ${f.back}`));
+            if (index < 0) { status.textContent = "That question was changed or removed since the report."; return; }
+            const find = attr => [...chaptersBox.querySelectorAll(`[${attr}]`)].find(el => el.getAttribute(attr) === `${ch.id}:${index}`);
+            if (r.kind === "card") find("data-del-flip")?.parentElement.scrollIntoView({ block: "center" });
+            else {
+                find(r.kind === "mcq" ? "data-edit-mcq" : "data-edit-written")?.click();
+                const editor = r.kind === "mcq" ? "data-mcq-question" : "data-written-slot";
+                [...chaptersBox.querySelectorAll(`[${editor}]`)].find(el => el.getAttribute(editor) === String(ch.id))?.scrollIntoView({ block: "center" });
+            }
+            status.textContent = `Editing ${course.name || course.id}.`;
+        }
+        refreshReportsBtn.onclick = loadReports;
 
         // ---- Usage panel
         const usageBox = document.getElementById("usageBox");
@@ -1603,6 +1714,7 @@
             await loadCourses();
             await loadFeedbackResponses();
             loadUsage();
+            loadReports();
         } catch (err) {
             console.error("ADMIN API ERROR:", err);
             status.textContent = "Failed to load courses.";

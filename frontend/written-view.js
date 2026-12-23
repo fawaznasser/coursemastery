@@ -196,6 +196,7 @@ export function createWrittenView(ctx) {
             <div class="mt-4 flex flex-wrap items-center gap-3">
                 <button type="button" data-written-check class="rounded-lg border border-indigo-700 bg-indigo-600 px-4 py-2 text-sm font-bold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-60" ${busy ? "disabled" : ""}>${marked ? "Mark again" : "Mark my answer"}</button>
                 <button type="button" data-written-clear class="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50" ${busy ? "disabled" : ""}>Start over</button>
+                ${ctx.report ? `<button type="button" data-written-report class="text-xs font-bold text-slate-600 underline hover:text-slate-900">Report a problem</button>` : ""}
                 <span data-written-status role="status" class="text-sm font-semibold text-slate-700"></span>
             </div>
             ${marked ? `
@@ -216,6 +217,8 @@ export function createWrittenView(ctx) {
                 saveDraft(q);
             });
         });
+        const reportBtn = root.querySelector("[data-written-report]");
+        if (reportBtn) reportBtn.onclick = () => ctx.report(q);
         const go = key => { currentKey = key; render(); };
         root.querySelector("#writtenPick").onchange = event => go(event.target.value);
         root.querySelectorAll("[data-written-go]").forEach(btn => {

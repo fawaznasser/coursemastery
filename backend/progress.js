@@ -8,7 +8,8 @@ const {
     PutCommand
 } = require("@aws-sdk/lib-dynamodb");
 
-const { user } = require("./auth");
+const { user, admin } = require("./auth");
+const student = require("./student");
 
 const ddbClient = new DynamoDBClient({});
 const db = DynamoDBDocumentClient.from(ddbClient);
@@ -129,6 +130,22 @@ exports.handler = async (event) => {
             };
         }
 
+        // Ids like "__me__" hold the student's own page, not a course.
+        if (courseId.startsWith("__")) {
+            let isAdmin = true;
+            try { admin(u); } catch { isAdmin = false; }
+            const result = await student.handle({
+                db, table: TABLE, sub: u.sub, isAdmin, id: courseId, method: event.httpMethod,
+                query: event.queryStringParameters,
+                body: event.httpMethod === "POST" ? (JSON.parse(event.body || "{}") || {}) : null
+            });
+            return {
+                statusCode: result ? 200 : 404,
+                headers: { ...cors(), "Content-Type": "application/json", "Cache-Control": "no-store" },
+                body: JSON.stringify(result || { message: "Not found" })
+            };
+        }
+
         if (event.httpMethod === "GET") {
             const r = await db.send(new GetCommand({
                 TableName: TABLE,
@@ -242,9 +259,10 @@ exports.handler = async (event) => {
             body: JSON.stringify(progress)
         };
     } catch (err) {
-        const statusCode = err === "Unauthorized" ? 401 : 500;
-        const message = err === "Unauthorized" ? "Unauthorized" : "Internal server error";
-        if (err !== "Unauthorized") console.error("PROGRESS ERROR:", err);
+        const known = { Unauthorized: 401, Forbidden: 403 }[err];
+        const statusCode = known || (err instanceof student.BadRequest ? 400 : 500);
+        const message = known ? err : statusCode === 400 ? err.message : "Internal server error";
+        if (statusCode === 500) console.error("PROGRESS ERROR:", err);
 
         return {
             statusCode,

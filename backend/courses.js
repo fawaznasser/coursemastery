@@ -16,6 +16,7 @@ const { randomUUID } = require("node:crypto");
 const { user, admin } = require("./auth");
 const { handOffIfTooLarge } = require("./largeResponse");
 const stats = require("./stats");
+const reports = require("./reports");
 const { createUploadUrl, validateUploadRequest } = require("./media");
 const { validateWrittenList, normalizeWrittenList, validateGrading, normalizeGrading } = require("./written");
 const { validatePlan, normalizePlan } = require("./plan");
@@ -44,9 +45,22 @@ function validateMcq(mcq) {
     if (mcq.answerIndex < 0 || mcq.answerIndex >= mcq.options.length) return "MCQ answerIndex out of range";
     if (typeof mcq.difficulty !== "string") return "MCQ difficulty is required";
     if (mcq.explanation !== undefined && typeof mcq.explanation !== "string") return "MCQ explanation must be text";
+    if (mcq.optionNotes !== undefined) {
+        const notes = mcq.optionNotes;
+        if (!Array.isArray(notes) || notes.length > mcq.options.length || notes.some(n => typeof n !== "string" || n.length > 600)) {
+            return "MCQ optionNotes must be one short text per option";
+        }
+    }
     const d = mcq.difficulty.trim().toLowerCase();
     if (d !== "easy" && d !== "medium" && d !== "hard") return "MCQ difficulty must be easy, medium, or hard";
     return null;
+}
+
+// Why each wrong option is wrong, in the order of the options. Left out when
+// nobody has written any.
+function optionNotes(mcq) {
+    const notes = Array.isArray(mcq.optionNotes) ? mcq.optionNotes.map(n => String(n ?? "").trim()) : [];
+    return notes.some(Boolean) ? { optionNotes: mcq.options.map((_, i) => notes[i] || "") } : {};
 }
 
 function validateFlip(flip) {
@@ -155,7 +169,8 @@ function normalizeCourse(body) {
             options: m.options.map(o => o.trim()),
             answerIndex: m.answerIndex,
             difficulty: String(m.difficulty || "easy").trim().toLowerCase(),
-            explanation: typeof m.explanation === "string" ? m.explanation.trim() : ""
+            explanation: typeof m.explanation === "string" ? m.explanation.trim() : "",
+                ...optionNotes(m)
         })),
         flips: (ch.flips || []).map(f => ({
             front: f.front.trim(),
@@ -287,7 +302,8 @@ function normalizeChapter(chapter, fallbackId) {
                 options: m.options.map(o => o.trim()),
                 answerIndex: m.answerIndex,
                 difficulty: String(m.difficulty || "easy").trim().toLowerCase(),
-                explanation: typeof m.explanation === "string" ? m.explanation.trim() : ""
+                explanation: typeof m.explanation === "string" ? m.explanation.trim() : "",
+                ...optionNotes(m)
             }))
             : [],
         flips: Array.isArray(chapter.flips)
@@ -405,12 +421,13 @@ function hydrateCourse(course, items, index) {
             mcqs: (entry.mcqs.get(chapter.chapterId) || [])
                 .slice()
                 .sort(byOrder)
-                .map(({ question, options, answerIndex, difficulty, explanation }) => ({
+                .map(({ question, options, answerIndex, difficulty, explanation, optionNotes: notes }) => ({
                     question,
                     options,
                     answerIndex,
                     difficulty,
-                    explanation: typeof explanation === "string" ? explanation : ""
+                    explanation: typeof explanation === "string" ? explanation : "",
+                    ...optionNotes({ options, optionNotes: notes })
                 })),
             flips: (entry.flips.get(chapter.chapterId) || [])
                 .slice()
@@ -663,7 +680,8 @@ function getGuestQuestionSample(courses, limit = GUEST_QUESTION_LIMIT) {
                     options: [...mcq.options],
                     answerIndex: mcq.answerIndex,
                     difficulty: mcq.difficulty,
-                    explanation: mcq.explanation || ""
+                    explanation: mcq.explanation || "",
+                    ...optionNotes(mcq)
                 });
             });
         }
@@ -835,12 +853,21 @@ async function handleRequest(event) {
             } catch {
                 body = null;
             }
-            const activityError = stats.validateActivity(body);
+            const activityError = body?.event === "report" ? reports.validateReport(body) : stats.validateActivity(body);
             if (activityError) {
                 return {
                     statusCode: 400,
                     headers: { ...cors(), "Content-Type": "application/json" },
                     body: JSON.stringify({ message: activityError })
+                };
+            }
+            if (body.event === "report") {
+                const chapter = await getCourseById(courseContentId(body.courseId.trim(), "chapter", body.chapterId.trim()));
+                const saved = chapter && await reports.saveReport(db, FEEDBACK_TABLE, u.sub, body);
+                return {
+                    statusCode: !chapter ? 404 : saved ? 200 : 429,
+                    headers: { ...cors(), "Content-Type": "application/json", "Cache-Control": "no-store" },
+                    body: JSON.stringify(saved ? { ok: true } : { message: chapter ? "That's a lot of reports for one day. Thank you! Please send the rest tomorrow." : "Course or chapter not found" })
                 };
             }
             // Only count courses and chapters that exist, so nobody can fill the
@@ -898,8 +925,9 @@ async function handleRequest(event) {
 
         if (event.httpMethod === "GET" && feedbackMatch) {
             admin(u);
+            const wanted = event.queryStringParameters?.type === "report" ? "report" : "feedback";
             const feedback = (await getFeedbackItems())
-                .filter(item => item?.type === "feedback")
+                .filter(item => item?.type === wanted)
                 .sort((left, right) => String(right.submittedAt).localeCompare(String(left.submittedAt)))
                 .slice(0, 500);
             return {
@@ -924,7 +952,7 @@ async function handleRequest(event) {
                 TableName: FEEDBACK_TABLE,
                 Key: { id: feedbackId }
             }));
-            if (!existing.Item || existing.Item.type !== "feedback") {
+            if (!["feedback", "report"].includes(existing.Item?.type)) {
                 return {
                     statusCode: 404,
                     headers: { ...cors(), "Content-Type": "application/json" },

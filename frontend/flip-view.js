@@ -50,7 +50,8 @@ export function summary(cards, stateOf, today) {
 const inDays = n => (n <= 1 ? "tomorrow" : `in ${n} days`);
 const typing = el => Boolean(el?.closest?.("input, textarea, select, button, a, summary, [contenteditable]"));
 
-// ctx: { esc, rich(text), cards(), load(chapterId) -> list, save(chapterId, list) }
+// ctx: { esc, rich(text), cards(), load(chapterId) -> list, save(chapterId, list),
+//        onGrade(card, knew), report(card) }
 // A card is { key, chapterId, chapterName, front, back }.
 export function createFlipView(ctx) {
     let root = null;
@@ -84,6 +85,7 @@ export function createFlipView(ctx) {
             map.set(card.key, nextState(old, knew, dayOf()));
             ctx.save(card.chapterId, writeStates(map));
         }
+        ctx.onGrade?.(card, knew);
         if (knew) done.knew += 1;
         else {
             done.missed += 1;
@@ -156,8 +158,10 @@ export function createFlipView(ctx) {
             <div class="mb-3 flex gap-2" role="group" aria-label="How to use the cards">
                 ${["study", "browse"].map(m => `<button type="button" data-flip-mode="${m}" aria-pressed="${mode === m}" class="rounded-lg border px-3 py-1.5 text-xs font-bold ${mode === m ? "border-violet-700 bg-violet-600 text-white" : quiet}">${m === "study" ? "Study" : "Browse all"}</button>`).join("")}
             </div>
-            ${mode === "study" ? studyHtml(cards) : browseHtml(cards)}`;
+            ${mode === "study" ? studyHtml(cards) : browseHtml(cards)}
+            ${ctx.report && (mode === "browse" || queue.length) ? `<button type="button" data-flip-report class="mt-4 text-xs font-bold text-slate-600 underline hover:text-slate-900">Report a problem with this card</button>` : ""}`;
         const on = (name, run) => root.querySelectorAll(`[data-flip-${name}]`).forEach(el => { el.onclick = () => run(el.getAttribute(`data-flip-${name}`)); });
+        on("report", () => ctx.report(mode === "browse" ? cards[index] : queue[0]));
         on("mode", m => { mode = m; shown = false; render(); });
         on("show", () => { shown = !shown; render(true); });
         on("grade", v => grade(v === "1"));

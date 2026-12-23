@@ -3,7 +3,7 @@
 // refreshing the page neither loses answers nor gives extra time.
 import { LANGUAGES, partLetter, RUNNABLE } from "./grader.js?v=W3";
 import { tryPython, warmUp } from "./code-runner.js?v=W3";
-import { createWrittenView, esc, markQuestion, resultHtml, wireCodeBox } from "./written-view.js?v=W3";
+import { createWrittenView, esc, markQuestion, resultHtml, wireCodeBox } from "./written-view.js?v=W5";
 
 const BIG_PASTE = 80;           // characters from outside the page in one go
 const AWAY_AFTER_MS = 5_000;

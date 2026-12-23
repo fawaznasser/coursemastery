@@ -78,8 +78,9 @@
                 background-attachment: scroll;
             }
 
-            header button {
-                width: 100%;
+            header button, header a {
+                flex: 1 1 auto;
+                text-align: center;
             }
 
             #status {
@@ -155,6 +156,7 @@
                     <p class="text-xs font-semibold text-cyan-800">Adaptive Understanding Dashboard</p>
                 </div>
                 <button id="backBtn" type="button" class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 shadow-sm hover:border-cyan-400 hover:bg-cyan-50 hover:text-cyan-800" aria-label="Go back">← Back</button>
+                <a id="homeBtn" href="/index.html" class="hidden rounded-lg border border-emerald-700 bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-800">Today</a>
                 <button id="feedbackBtn" type="button" class="hidden rounded-lg border border-cyan-300 bg-cyan-50 px-3 py-1.5 text-xs font-bold text-cyan-800 shadow-sm hover:bg-cyan-100">Feedback</button>
                 <button id="logout" class="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700 shadow-sm hover:bg-rose-100">Logout</button>
                 <button id="adminBtn" class="hidden rounded-lg border border-blue-700 bg-blue-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-blue-700" onclick="location.href='admin.html'">Admin</button>
@@ -162,7 +164,7 @@
         </header>
 
 
-        <div class="mb-4 grid gap-3 sm:grid-cols-4">
+        <div id="statRow" class="mb-4 grid gap-3 sm:grid-cols-4">
             <div class="stat-card rounded-lg border border-blue-100 bg-white p-3 shadow-card" style="--tone:#0284c7">
                 <div class="text-xs font-bold uppercase text-slate-500">Courses</div>
                 <div id="statCourses" class="text-2xl font-extrabold text-slate-950">0</div>
@@ -192,7 +194,7 @@
         </div>
 
         <div class="grid grid-cols-1 gap-5 lg:grid-cols-[350px_minmax(0,1fr)]">
-            <aside class="rounded-lg border border-blue-100 bg-white p-3 shadow-card lg:sticky lg:top-5 lg:h-fit">
+            <aside class="order-2 rounded-lg border border-blue-100 bg-white p-3 shadow-card lg:order-1 lg:sticky lg:top-5 lg:h-fit">
                 <div class="mb-3 flex items-center justify-between">
                     <h2 class="text-sm font-extrabold text-blue-950">Course Library</h2>
                     <span class="rounded bg-blue-50 px-2 py-0.5 font-mono text-[11px] text-blue-700">choose one</span>
@@ -204,7 +206,7 @@
                 <div id="courses" class="grid gap-2"></div>
                 <div id="adminAdSidebar" class="mt-3"></div>
             </aside>
-            <main id="selectedCourse"></main>
+            <main id="selectedCourse" class="order-1 min-w-0 lg:order-2"></main>
         </div>
     </div>
 
@@ -259,7 +261,7 @@
             logout,
             isAdmin
         } from "./auth.js?v=AUTH20";
-        import { API } from "./api.js?v=GUEST20";
+        import { API } from "./api.js?v=W5";
 
         const LEVELS = ["easy", "medium", "hard"];
         const LEVEL_WEIGHT = { easy: 1, medium: 2, hard: 3 };
@@ -320,6 +322,82 @@
         let selectedChapterId = null;
         let progressRecord = null;
         let studyView = "assessment";
+
+        // ---- Study days and the leaderboard (activity.js), the page before a
+        // course is chosen (home-view.js) and problem reports (report.js).
+        const homeBtn = document.getElementById("homeBtn");
+        let activity = null;
+        let homeView = null;
+
+        function showStreak(profile) {
+            const s = profile?.streak;
+            if (!s) return;
+            const waiting = activity?.waiting() || 0;
+            const n = s.today + waiting;
+            homeBtn.textContent = n >= s.goal ? `Today ✓ ${s.current ? `${s.current}-day streak` : ""}`.trim() : `Today ${n}/${s.goal}`;
+            try { localStorage.setItem(`cm-streak:${user.sub}`, JSON.stringify({ day: new Date().toDateString(), streak: s })); } catch {}
+        }
+
+        async function startActivity() {
+            if (guestMode) return;
+            homeBtn.classList.remove("hidden");
+            try {
+                const saved = JSON.parse(localStorage.getItem(`cm-streak:${user.sub}`) || "null");
+                if (saved?.day === new Date().toDateString()) showStreak(saved);
+            } catch {}
+            try {
+                const [{ createActivity }, { localDay }] = await Promise.all([import("./activity.js?v=W5"), import("./exam-plan.js?v=W5")]);
+                activity = createActivity({
+                    storage: localStorage,
+                    storageKey: `cm-activity:${user.sub}`,
+                    today: localDay,
+                    send: (batch, closing) => API.saveMe({ activity: batch, today: localDay() }, closing),
+                    onSaved: showStreak
+                });
+                if (selectedCourse || new URLSearchParams(location.search).get("course")) activity.flush();
+            } catch (err) {
+                console.error("ACTIVITY LOAD ERROR:", err);
+            }
+        }
+        const activityReady = startActivity();
+        document.addEventListener("visibilitychange", () => {
+            if (document.visibilityState === "hidden") activity?.flush(true);
+        });
+        window.addEventListener("pagehide", () => activity?.flush(true));
+
+        async function mountHome() {
+            const root = selectedBox.querySelector("[data-home-root]");
+            if (!root) return;
+            await activityReady;
+            try {
+                homeView ||= (await import("./home-view.js?v=W5")).createHomeView({
+                    esc,
+                    api: API,
+                    courses: () => courses,
+                    page: new URLSearchParams(location.search).get("page"),
+                    onPage: page => history.replaceState({}, "", page === "today" ? "/index.html" : `/index.html?page=${page}`),
+                    onProfile: showStreak,
+                    flush: () => activity?.flush()
+                });
+            } catch (err) {
+                console.error("TODAY PAGE LOAD ERROR:", err);
+                root.textContent = "This page could not be loaded. Pick a course from the library, or refresh to try again.";
+                return;
+            }
+            if (root.isConnected) homeView.mount(root);
+        }
+
+        async function reportProblem(kind, item) {
+            const courseId = selectedCourse.id;
+            try {
+                const { openReport } = await import("./report.js?v=W5");
+                openReport({ courseId, chapterId: String(item.chapterId), kind, key: String(item.key), question: String(item.question || "(no text)").trim() || "(no text)" }, { esc, send: API.sendReport });
+            } catch (err) {
+                console.error("REPORT LOAD ERROR:", err);
+                statusEl.textContent = "The report form could not be opened. Refresh the page and try again.";
+            }
+        }
+        const activityKey = key => lessonCheckKey(`${selectedCourse.id}|${key}`);
 
         // Markdown + LaTeX + image renderer, loaded only when a course opens.
         let richModule = null;
@@ -612,7 +690,8 @@
                     options: Array.isArray(question?.options) ? question.options : [],
                     answerIndex: Number.isInteger(question?.answerIndex) ? question.answerIndex : -1,
                     difficulty: question?.difficulty,
-                    explanation: question?.explanation || ""
+                    explanation: question?.explanation || "",
+                    optionNotes: question?.optionNotes
                 });
             });
 
@@ -720,12 +799,14 @@
             const root = selectedBox.querySelector("[data-flip-root]");
             if (!root) return;
             try {
-                flipView ||= (await import("./flip-view.js?v=W4")).createFlipView({
+                flipView ||= (await import("./flip-view.js?v=W5")).createFlipView({
                     esc,
                     rich: richBlock,
                     cards: () => flattenFlipCards(selectedCourse),
                     load: loadCards,
-                    save: saveCards
+                    save: saveCards,
+                    onGrade: () => activity?.add(1),
+                    report: guestMode ? null : card => reportProblem("card", { ...card, question: `${card.front} → ${card.back}` })
                 });
             } catch (err) {
                 console.error("FLIP CARDS LOAD ERROR:", err);
@@ -744,6 +825,7 @@
             const courseId = selectedCourse.id;
             pendingAnswerCount += answers.length;
             flushAnswerCount();
+            if (answers.length) activity?.add(Math.min(300, answers.length));
             const mistakes = new Map();
             for (const { q, correct } of answers) if (!correct) mistakes.set(q.chapterId, updateMistakes(q, false));
             if (score) await saveWrittenScore({ key: speedKey() }, { pct: Math.min(100, score) });
@@ -865,7 +947,7 @@
         async function mountTimedExam(root) {
             const id = selectedChapterId;
             try {
-                [mockModule] = await Promise.all([import("./mock-view.js?v=W3"), planModule || import("./study-plan.js?v=W3").then(m => { planModule = m; })]);
+                [mockModule] = await Promise.all([import("./mock-view.js?v=W5"), planModule || import("./study-plan.js?v=W3").then(m => { planModule = m; })]);
             } catch (err) {
                 console.error("TIMED EXAM LOAD ERROR:", err);
                 root.textContent = "The exam could not be loaded. Refresh the page to try again.";
@@ -885,7 +967,8 @@
                     rich: { block: richBlock, inline: richInline },
                     questions: () => questions,
                     best: () => writtenScores()[examKey],
-                    onFinished: pct => saveWrittenScore({ key: examKey }, { pct }),
+                    // A whole timed exam makes a study day.
+                    onFinished: pct => { activity?.add(10); return saveWrittenScore({ key: examKey }, { pct }); },
                     chapterLink: target => {
                         const found = course.chapters.find((ch, i) => chapterId(ch, i) === target);
                         return found ? { name: found.name, href: planModule.studyLink(course.id, target) } : null;
@@ -920,6 +1003,7 @@
             try {
                 // The first mark of each question per visit also counts as an
                 // answer in its chapter.
+                if (question.chapterId) activity?.add(1, [{ key: activityKey(question.key), correct: result.pct >= 70, level: normalizeDifficulty(question.difficulty, 0, 0) || "medium" }]);
                 const answer = question.chapterId && !countedWritten.has(question.key)
                     ? { answer: { chapterId: question.chapterId, correct: result.pct >= 70 } } : {};
                 countedWritten.add(question.key);
@@ -935,7 +1019,7 @@
             if (!root) return;
             if (isTimedExam(selectedChapterId)) return mountTimedExam(root);
             try {
-                writtenModule ||= await import("./written-view.js?v=W3");
+                writtenModule ||= await import("./written-view.js?v=W5");
             } catch (err) {
                 console.error("WRITTEN QUESTIONS LOAD ERROR:", err);
                 root.textContent = "Written questions could not be loaded. Refresh the page to try again.";
@@ -947,7 +1031,8 @@
                 rich: { block: richBlock, inline: richInline },
                 questions: () => scopedWritten(selectedCourse),
                 best: key => writtenScores()[key],
-                onMarked: saveWrittenScore
+                onMarked: saveWrittenScore,
+                report: guestMode ? null : q => reportProblem("written", { ...q, question: q.prompt || q.parts[0]?.prompt })
             });
             if (root.isConnected) writtenView.mount(root);
         }
@@ -1042,7 +1127,8 @@
                         options: Array.isArray(m.options) ? m.options : [],
                         answerIndex: Number.isInteger(m.answerIndex) ? m.answerIndex : -1,
                         difficulty: normalizeDifficulty(m.difficulty, all.length, 0),
-                        explanation: typeof m.explanation === "string" ? m.explanation.trim() : ""
+                        explanation: typeof m.explanation === "string" ? m.explanation.trim() : "",
+                        optionNotes: Array.isArray(m.optionNotes) ? m.optionNotes : []
                     });
                 });
             });
@@ -1253,6 +1339,22 @@
             else if (studyView === "written" && !scopedWritten(selectedCourse).length) studyView = "assessment";
         }
 
+        // Links from the Today page open the right tab: ?view=memory and so on.
+        // A tab with nothing in it falls back to the questions.
+        function openRequestedView(view) {
+            const has = {
+                lesson: () => scopedChapters(selectedCourse).some(ch => String(ch?.lesson || "").trim()),
+                memory: () => flattenFlipCards(selectedCourse).length > 0,
+                written: () => true,
+                speed: () => true
+            }[view];
+            if (has?.()) { studyView = view; return; }
+            if ((view === "mistakes" || view === "memory") && scopedMistakeCount()) {
+                reviewMistakes = true;
+                resetAdaptiveForCourse(selectedCourse);
+            }
+        }
+
         async function selectStudyChapter(nextChapterId) {
             const wasExam = isTimedExam(selectedChapterId);
             flushAnswerCount();
@@ -1331,6 +1433,7 @@
             const mistakeKeys = updateMistakes(q, correct);
             pendingAnswerCount += 1;
             if (pendingAnswerCount >= 10) flushAnswerCount();
+            activity?.add(1, [{ key: activityKey(q.key), correct, level }]);
             renderSelected();
             await saveProgress({ mistakes: { chapterId: q.chapterId, keys: mistakeKeys }, answer: { chapterId: q.chapterId, correct } });
             if (!correct) checkPolish(q.chapterId);
@@ -1534,6 +1637,8 @@
                     window.scrollTo({ top: selectedBox.offsetTop, behavior: "smooth" });
                 };
             });
+            const reportBtn = selectedBox.querySelector("[data-report-mcq]");
+            if (reportBtn) reportBtn.onclick = () => adaptive.currentQuestion && reportProblem("mcq", adaptive.currentQuestion);
             const nextQuestionBtn = selectedBox.querySelector("[data-next-question]");
             if (nextQuestionBtn) nextQuestionBtn.onclick = advanceQuestion;
             const reviewBtn = selectedBox.querySelector("[data-review-mistakes]");
@@ -1602,21 +1707,13 @@
         }
 
         function renderSelected() {
+            document.getElementById("statRow").classList.toggle("hidden", !selectedCourse);
             if (!selectedCourse) {
                 selectedBox.innerHTML = `
-                    <div class="rounded-lg border border-dashed border-blue-300 bg-white p-10 text-center shadow-card">
-                        <div class="text-base font-extrabold text-blue-950">No Course Selected</div>
-                        <div class="mt-1 text-sm font-medium text-slate-600">Pick a course from the library to start adaptive assessment.</div>
-                        ${canManageCourses ? `
-                            <div class="mt-4">
-                                <a href="/admin.html" class="rounded-lg border border-blue-700 bg-blue-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-blue-700">Create Course Content</a>
-                            </div>
-                        ` : `
-                            <div class="mt-4 text-xs font-semibold text-slate-500">Course creation is available for admin users only.</div>
-                        `}
-                    </div>
+                    <div data-home-root class="mb-4 text-sm font-medium text-slate-600">Loading...</div>
                     ${renderAdminAdBanner()}
                 `;
+                mountHome();
                 updateStats();
                 return;
             }
@@ -1763,6 +1860,11 @@
                                                 ${answerFeedback.correct ? "Correct answer" : "Incorrect answer"}
                                             </div>
                                             <div class="mt-2 text-sm font-bold text-slate-900">Correct answer: ${richInline(q.options[answerFeedback.correctIndex] || "Not available")}</div>
+                                            ${!answerFeedback.correct && q.optionNotes[answerFeedback.selectedIndex] ? `
+                                                <div class="mt-3 rounded-lg border border-rose-200 bg-white p-3">
+                                                    <div class="text-sm font-extrabold text-rose-900">Why your answer is wrong</div>
+                                                    <div class="mt-1 text-sm font-medium leading-relaxed text-slate-800">${richBlock(q.optionNotes[answerFeedback.selectedIndex])}</div>
+                                                </div>` : ""}
                                             <div class="mt-3 rounded-lg border border-white/80 bg-white/80 p-3">
                                                 <div class="text-[11px] font-extrabold uppercase tracking-[0.16em] text-cyan-700">Explanation</div>
                                                 <div class="mt-1 text-sm font-medium leading-relaxed text-slate-700">${richBlock(q.explanation || "No explanation has been added for this question yet.")}</div>
@@ -1772,6 +1874,7 @@
                                             </button>
                                         </div>
                                     ` : ""}
+                                    ${guestMode ? "" : `<button type="button" data-report-mcq class="mt-3 text-xs font-bold text-slate-600 underline hover:text-slate-900">Report a problem with this question</button>`}
                                 </section>
                             ` : reviewMistakes ? `
                                 <section class="mb-5 rounded-lg border border-emerald-300 bg-emerald-100 p-4 text-sm font-bold text-emerald-900">
@@ -1875,6 +1978,7 @@
                     API.logActivity({ event: "course", courseId: selectedCourse.id });
                     logChapterOpen();
                     resetAdaptiveForCourse(selectedCourse);
+                    openRequestedView(new URLSearchParams(location.search).get("view"));
                     matchViewToChapter();
                     renderSelected();
                     statusEl.textContent = "Ready";

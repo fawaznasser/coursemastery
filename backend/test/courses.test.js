@@ -225,3 +225,14 @@ test("progress accepts mistake lists", () => {
     assert.equal(validateProgress({ mistakes: { chapterId: "c1", keys: [] } }), null);
     assert.match(validateProgress({ mistakes: { chapterId: "c1", keys: new Array(401).fill("x") } }), /mistakes list/);
 });
+
+test("notes on wrong options are optional, checked and lined up with the options", () => {
+    const mcq = { question: "Q", options: ["a", "b", "c"], answerIndex: 0, difficulty: "easy" };
+    const { validateMcq, normalizeChapter } = require("../courses")._test;
+    assert.equal(validateMcq({ ...mcq, optionNotes: ["", "You added.", ""] }), null);
+    assert.match(validateMcq({ ...mcq, optionNotes: ["", "", "", "x"] }), /optionNotes/);
+    assert.match(validateMcq({ ...mcq, optionNotes: [1] }), /optionNotes/);
+    const [first, second] = normalizeChapter({ id: "c", name: "C", mcqs: [{ ...mcq, optionNotes: ["", " You added. "] }, { ...mcq, optionNotes: ["", ""] }] }).mcqs;
+    assert.deepEqual(first.optionNotes, ["", "You added.", ""]);
+    assert.equal("optionNotes" in second, false);
+});
